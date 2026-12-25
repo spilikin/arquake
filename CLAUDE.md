@@ -1,0 +1,71 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+arquake is a modern port of the Quake engine to Rust. It is optimized for Apple Silicon and targets macOS first. Player movement must reproduce the original QuakeWorld physics, including air steering.
+
+**Status:** only player movement is ported. Renderer API and further dependencies are undecided.
+
+## Commands
+
+```sh
+cargo test --workspace                       # everything, about 15 s
+cargo test -p pmove                          # movement behavior tests only, fast
+cargo test -p pmove steps_up                 # a single test, by name
+cargo test -p pmove-reference -- --nocapture # port against original C, prints coverage
+cargo clippy --workspace --all-targets
+cargo fmt
+```
+
+## Crates
+
+- `crates/pmove`: the movement code used by both server and client prediction. No dependencies and no global state. `player_move` takes the player state, one command, the physics parameters and the nearby solids.
+- `crates/pmove-reference`: test only. Compiles the original `pmove.c` from `Quake/` and checks that the port gives bit-identical results on random input. Without `Quake/` it builds empty and the tests show as ignored, so run it with the checkout present after any change to `pmove`.
+
+`player_move` does not split commands over 50 ms. Callers must do it, because the server runs QuakeC between the halves.
+
+## Reference source (`Quake/`)
+
+`Quake/` is a clone of `https://github.com/id-Software/Quake.git`, ignored by git. Treat it as a read-only specification. On a fresh checkout, clone it into the project root.
+
+- `QW/client/`: QuakeWorld client, plus code shared with the server (`pmove.c`, `pmovetst.c`, `net_chan.c`, `common.c`, `protocol.h`).
+- `QW/server/`: QuakeWorld server and QuakeC VM (`pr_*.c`).
+- `WinQuake/`: original Quake (NetQuake protocol and physics, single player). It has different movement code and a different progs interface. Do not take movement behavior from here.
+- `qw-qc/` and `QW/progs/`: the QuakeWorld game code in QuakeC. They differ mainly in license headers and comments.
+- `gl_*.c` files are the OpenGL renderer; `r_*.c` and `d_*.c` are the software renderer. The `.s`/`.asm` files are x86 versions of routines that mostly have C equivalents (see `nonintel.c`).
+
+Format versions: BSP 29, alias model 6, progs 6, QuakeWorld protocol 28. The progs header CRC is 54730 for QuakeWorld and 5927 for Quake, so the two kinds of `progs.dat` are not interchangeable.
+
+## QuakeWorld architecture
+
+**Movement is shared code.** `PlayerMove()` in `pmove.c` is run by the server (`SV_RunCmd` in `sv_user.c`) and by client prediction (`CL_PredictUsercmd` in `cl_pred.c`). Both must produce the same result from the same state and `usercmd_t`, or the player sees prediction errors. The port needs one movement implementation used by both sides.
+
+**Players are not simulated by the server tick.** `SV_Physics` skips client entities. Each player advances when their command packets arrive, by the `msec` in each command. Other entities advance in `SV_Physics`, at intervals bounded by `sv_mintic` (0.03) and `sv_maxtic` (0.1).
+
+**Prediction.** The client keeps the last 64 frames (`UPDATE_BACKUP`), starts from the last state the server acknowledged, and replays the newer commands. Every move packet carries the current command and the two before it to cover packet loss. Entity updates are delta compressed against an earlier acknowledged frame.
+
+**Game logic is in QuakeC.** Weapons, damage, items and triggers live in `progs.dat`. The server calls into it around each player command (`PlayerPreThink`, touch functions, `PlayerPostThink`).
+
+## Movement details that must be preserved
+
+These look like bugs or cleanup candidates, but they define how the game feels:
+
+- **Air steering:** `PM_AirAccelerate` caps `wishspeed` at 30 only when computing `addspeed`. `accelspeed` uses the uncapped `wishspeed`. This asymmetry is what allows air strafing.
+- **`sv_airaccelerate` is unused:** `PM_AirMove` passes `movevars.accelerate` (10) to `PM_AirAccelerate`. The `airaccelerate` value (0.7) is sent over the network but never read by the movement code.
+- **No horizontal speed cap:** `maxspeed` limits `wishspeed`, not velocity. Do not clamp velocity.
+- **Bunny hopping depends on call order:** in `PlayerMove`, `JumpButton` runs before `PM_Friction` and clears `onground`, so a jump on the landing frame skips ground friction.
+- **Jump adds to vertical velocity** (`+= 270`), and requires releasing the button between jumps (`oldbuttons`).
+- **Ground check:** upward velocity above 180 always means airborne. Otherwise the surface normal Z must be at least 0.7.
+- **Edge friction:** ground friction doubles when the space ahead of the player is a dropoff.
+- **Command splitting:** commands over 50 ms are split into two halves with integer division, on both client and server.
+- **`NudgePosition`:** the snap to 1/8 unit at the top has no effect, because the loop below overwrites it from the saved position.
+
+Defaults come from the cvars in `sv_phys.c`: gravity 800, stopspeed 100, maxspeed 320, accelerate 10, friction 4, waterfriction 4. The commented-out `PM_*` constants in `pmove.c` list different friction values and are not the defaults.
+
+Movement state is `f32`. In this code, `mul_add`, reordered SIMD sums and replacing `f64` intermediates with `f32` change rounding and can make client and server diverge. The C code is compiled with `-ffp-contract=off` for the same reason: Clang fuses multiply-adds on ARM by default.
+
+## Licensing
+
+The Quake source is GPL v2 or later, and a port derived from it must be distributed under compatible terms. The game data (`pak` files) is still copyrighted, is not in this repository, and must not be committed.

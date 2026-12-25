@@ -1,0 +1,7 @@
+[package]
+name = "pmove"
+description = "QuakeWorld player movement, shared by server and client prediction"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
