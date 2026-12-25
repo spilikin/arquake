@@ -6,7 +6,7 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Play ARQuake</title>
-<meta name="description" content="Join a friend for a game of Quake.">
+<meta name="description" content="Arcus Quake: the 1996 original, rebuilt in Rust.">
 <meta property="og:title" content="Play ARQuake with me">
 <meta property="og:description" content="Open the link to join the game.">
 <meta property="og:image" content="https://spilikin.github.io/arquake/icon.png">
@@ -60,6 +60,7 @@ code {
   color: #ffd9b0; background: #0f0805; border: 3px solid; border-color: #1a0f08 #5a3f2a #5a3f2a #1a0f08;
   -webkit-user-select: all; user-select: all;
 }
+.name { color: #ffd9b0; font-size: 1.25rem; }
 .small { margin: 1.25rem 0 0; color: #bda283; font-size: 13px; font-weight: 400; }
 [hidden] { display: none !important; }
 </style>
@@ -75,7 +76,10 @@ code {
   </div>
   <div id="plain">
     <h1 class="carved">ARQuake</h1>
-    <p id="about">Arcus Quake</p>
+    <div id="about">
+      <p class="name">Arcus Quake</p>
+      <p>The 1996 original, rebuilt in Rust.<br>Celebrating 30 years of Quake.</p>
+    </div>
   </div>
   <p id="damaged" hidden>This invitation is incomplete. Please copy the whole link.</p>
   <a class="button download" href="https://github.com/spilikin/arquake/releases/latest/download/ARQuake.zip">Download for Apple Silicon</a>
