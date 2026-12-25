@@ -5,9 +5,10 @@ A modern port of the Quake engine to Rust. macOS and Apple Silicon first.
 Player movement is the original QuakeWorld physics, air steering and bunny
 hopping included. It is tested to match the original C code bit for bit.
 
-**Status:** single player works: monsters, weapons,
-items, doors, lifts and level changes, driven by the original QuakeC game code.
-Sound, particles, sprites, menus, saved games and networking are not there yet.
+**Status:** single player, cooperative play and deathmatch work, driven by the
+original QuakeC game code, with sound, effects, menus and saved games. Players
+can join over the local network. Playing over the internet and music are not
+there yet.
 
 ## Run
 
@@ -22,8 +23,8 @@ gamedata/rerelease/id1/    2021 rerelease, used if present
 Then:
 
 ```sh
-cargo run --release
-cargo run --release -- --map start --skill 2
+cargo run --release                             # starts with the menu
+cargo run --release -- --map e1m1 --skill 2     # starts a level
 cargo run --release -- --help
 ```
 
@@ -34,11 +35,32 @@ cargo run --release -- --help
 | 1 to 8, wheel | choose a weapon |
 | Space | jump, swim up |
 | C | sink in water |
-| F | fly through walls |
+| Shift | walk |
+| Tab | scores |
+| T | chat |
+| F6, F9 | quick save, quick load |
+| F | fly through walls (single player) |
+| R | restart the level (single player) |
 | V | speed display |
-| R | restart the level |
 | F11 | fullscreen |
-| Esc | quit |
+| Esc | menu |
+
+All keys except F11 and Esc can be changed in the menu. Settings and saved
+games are kept in `~/Library/Application Support/arquake`.
+
+## Play together
+
+One player hosts, in the menu or with
+
+```sh
+cargo run --release -- --host                    # cooperative
+cargo run --release -- --host --deathmatch --map dm4
+cargo run --release -- --dedicated --map start   # server only
+```
+
+The others join with `--join ADDRESS` or in the menu. Everybody needs the same
+map files. The connection uses UDP port 27500 and is not encrypted, so keep it
+to networks you trust.
 
 ## Test
 

@@ -6,13 +6,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 arquake is a modern port of the Quake engine to Rust. It is optimized for Apple Silicon and targets macOS first. Player movement must reproduce the original QuakeWorld physics, including air steering.
 
-**Status:** the single player game runs on a local server with the original QuakeC code. There is no sound, networking, menus or saved games yet, and particles, sprites and dynamic lights are not drawn.
+**Status:** single player, coop and deathmatch run on the original QuakeC code, with sound, effects, menus, saved games and play over the local network. There is no internet transport and no music yet.
 
 ## Commands
 
 ```sh
-cargo run --release                              # e1m1 from gamedata/, see --help for options
+cargo run --release                              # menu; --map e1m1 starts a level, see --help
+cargo run --release -- --dedicated --map e1m1    # server only; join with --join 127.0.0.1
 cargo run --release -- --map start --screenshot out.png   # check rendering without a window
+cargo run --release -- --press ArrowDown,Enter --screenshot out.png   # menus, after pressing buttons
 cargo test --workspace                           # about 15 s, skips tests that need game data
 cargo test --workspace -- --include-ignored      # also the tests on real maps
 cargo test -p pmove steps_up                     # a single test, by name
@@ -27,9 +29,19 @@ cargo fmt
 - `crates/pmove-reference`: test only. Compiles the original `pmove.c` from `Quake/` and checks that the port gives bit-identical results on random input and on real maps. Without `Quake/` it builds empty, so run it with the checkout present after any change to `pmove`.
 - `crates/formats`: pak, wad, palette, BSP 29 and BSP2, `.lit` colored light, entity text. All offsets and indices are checked while loading, so users of a loaded `Bsp` can index freely. Its hulls plug directly into `pmove`.
 - `crates/progs`: loads and interprets QuakeC programs. Knows nothing about the game. `Vm::run` returns `Step::Engine(function)` when the program calls the engine; the caller does the work and runs on, so engine functions can call QuakeC again.
-- `crates/server`: entities, physics, monster movement, the engine functions of QuakeC and the player. `run_command` advances the world by one player command. `tests/maps.rs` runs every map with every available program, `tests/play.rs` plays (doors, lifts, combat, exits).
-- `crates/render`: wgpu renderer. Works in a window or offscreen. Each map is one vertex buffer. The indices of its moving parts are fixed, those of the world are rebuilt when the camera enters another BSP leaf. Everything drawn has an entry in one instance buffer; entry 0 is the world.
-- `crates/client`: the `arquake` binary. `game.rs` is independent of window and renderer setup, `level.rs` loads levels, `entities.rs` smooths movement between server steps.
+- `crates/protocol`: everything between server and clients. `Link` and `Listener` are the transport, `Channel` adds reliable messages, `Connection` is the client's end, `History` compresses snapshots against the last confirmed one. Types get their format from the `wire_struct!` and `wire_enum!` macros. Raise `VERSION` when a format changes.
+- `crates/server`: entities, physics, monster movement, the engine functions of QuakeC and the players. `Server` is one level: `queue` hands in a player command, `tick` advances the world. `Host` runs levels for everybody who is connected. `SavedGame` holds the whole state of a level. `tests/maps.rs` runs every map with every available program, `tests/play.rs` plays (doors, lifts, combat, exits), `tests/host.rs` plays through good and bad connections.
+- `crates/sound`: `Mixer` computes what is heard and knows no hardware, `Output` plays it in the thread of the sound system.
+- `crates/render`: wgpu renderer. Works in a window or offscreen. Each map is one vertex buffer. The indices of its moving parts are fixed, those of the world are rebuilt when the camera enters another BSP leaf. Everything drawn has an entry in one instance buffer; entry 0 is the world. Status bar, menus and text are `Quad`s from one picture atlas.
+- `crates/client`: the `arquake` binary. `app.rs` is the window, `client.rs` everything else: it owns menu, settings and the current `Game`. `game.rs` turns snapshots and input into a scene, `predict.rs` moves the player ahead of the server, `entities.rs` smooths the others, `library.rs` loads files. All of it runs without a window, see the tests in `client.rs`.
+
+## Playing over a connection
+
+Single player uses the same path as network play, over a link in memory. The host ticks every 13 ms and runs the commands of each player at that player's place among the entities. With one local player, that is exactly one command per tick. Nobody can run commands faster than time passes, except to catch up with 250 ms.
+
+**Transport.** The game only needs a `Link` that carries datagrams up to 1200 bytes, which may get lost, repeated or overtake each other. Encryption and identity are up to the link. The UDP link in `protocol/src/udp.rs` is for local networks. To add another transport, implement `Link` and `Listener` and add them to `crates/client/src/transport.rs`, the only place that names one. `memory::BadLink` simulates bad connections for tests.
+
+Everything that arrives from the other side can be hostile: decode it with `Wire`, which checks lengths, and clean names and texts before use.
 
 ## Game programs
 
