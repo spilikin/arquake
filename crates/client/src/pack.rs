@@ -43,7 +43,8 @@ pub fn pack(dir: &Path, target: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn is_needed(name: &str) -> bool {
+/// Whether the game reads this file.
+pub fn is_needed(name: &str) -> bool {
     const FILES: [&str; 4] = [
         "gfx.wad",
         "localization/loc_english.txt",

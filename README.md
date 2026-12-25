@@ -26,10 +26,13 @@ Without it, download the zip file of the
 [latest release](https://github.com/spilikin/arquake/releases/latest), unpack it
 and move the app to Applications. It is signed and notarized.
 
-When you open it for the first time, it asks for the folder of your Quake copy.
-That is the one that contains `id1` with the file `pak0.pak`. The original and
-the 2021 rerelease both work. The files are not copied, so leave the folder
-where it is.
+When you open it for the first time, it asks for your Quake copy. Choose the
+folder that contains `id1` with the file `pak0.pak`, or [one small game
+file](#one-small-file). The original and the 2021 rerelease both work. The app
+keeps a copy of what it needs in `~/Library/Application Support/arquake`.
+
+To choose another copy, to remove it from the app or to reset the options, press
+Command and comma and open the last item, "Game data, reset".
 
 To update or remove it:
 
@@ -93,9 +96,7 @@ This writes everything that the game needs into one file: about 70 MB instead of
 edition. Maps, models and pictures stay exactly the same. Music and the sounds of
 the rerelease are compressed with Opus.
 
-To play it, use `--basedir quake.arq`. Or put it into a folder of its own, keep
-the name `quake.arq`, and choose that folder when the app asks for your Quake
-copy. The file contains copyrighted game data, so keep it to yourself.
+To play it, choose it in the app, or use `--basedir quake.arq`. The file contains copyrighted game data, so keep it to yourself.
 
 ## Play together
 

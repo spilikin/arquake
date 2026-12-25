@@ -4,6 +4,8 @@ mod client;
 mod effects;
 mod entities;
 mod game;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod gamedata;
 mod hud;
 mod library;
 #[cfg(target_os = "macos")]
@@ -63,15 +65,20 @@ fn main() -> ExitCode {
 }
 
 fn run(options: &Options) -> Result<(), Box<dyn Error>> {
-    let fallback = Storage::default_dir().map(|dir| dir.join("gamedata"));
-    let basedir = options.basedir(fallback);
+    let own_data = Storage::new(Storage::default_dir()).game_data().ok();
+    #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+    let mut basedir = options.basedir(own_data.clone());
     #[cfg(target_os = "macos")]
     if macos::needs_dialogs()
         && !options.has_basedir()
         && !options.game_dirs(&basedir).0.exists()
-        && !macos::choose_game(&basedir)?
+        && let Some(own_data) = own_data
     {
-        return Ok(());
+        // Only the app's own folder may be replaced, whatever lies here.
+        if !macos::choose_game(&own_data).map_err(|e| e as Box<dyn Error>)? {
+            return Ok(());
+        }
+        basedir = own_data;
     }
     let (dir, other_dir) = options.game_dirs(&basedir);
     if let Some(target) = &options.pack {

@@ -11,6 +11,8 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::client::Client;
+#[cfg(target_os = "macos")]
+use crate::library::Library;
 use crate::options::Options;
 use crate::settings::Button;
 
@@ -20,6 +22,9 @@ const MAX_PAUSE: Duration = Duration::from_millis(40);
 /// Trackpads report pixels. This many are one step of a wheel.
 const PIXELS_PER_STEP: f64 = 30.0;
 
+#[cfg(target_os = "macos")]
+type Import = std::sync::mpsc::Receiver<Result<bool, String>>;
+
 pub fn run(mut client: Client, options: &Options) -> Result<(), Box<dyn Error>> {
     client.settings.fullscreen |= options.fullscreen;
     let event_loop = EventLoop::new()?;
@@ -28,6 +33,9 @@ pub fn run(mut client: Client, options: &Options) -> Result<(), Box<dyn Error>> 
     crate::macos::receive_links();
     let mut app = App {
         client,
+        options,
+        #[cfg(target_os = "macos")]
+        import: None,
         screen: None,
         modifiers: ModifiersState::empty(),
         is_focused: false,
@@ -46,8 +54,12 @@ struct Screen {
     renderer: Renderer,
 }
 
-struct App {
+struct App<'a> {
     client: Client,
+    options: &'a Options,
+    /// Another copy of Quake that is being chosen or copied.
+    #[cfg(target_os = "macos")]
+    import: Option<Import>,
     screen: Option<Screen>,
     modifiers: ModifiersState,
     is_focused: bool,
@@ -63,7 +75,7 @@ fn fullscreen(on: bool) -> Option<Fullscreen> {
     on.then_some(Fullscreen::Borderless(None))
 }
 
-impl App {
+impl App<'_> {
     fn open(&self, event_loop: &ActiveEventLoop) -> Result<Screen, Box<dyn Error>> {
         let attributes = Window::default_attributes()
             .with_title("ARQuake")
@@ -128,6 +140,13 @@ impl App {
             self.client.paste();
             return;
         }
+        // On macOS, the item in the menu bar has this shortcut.
+        if is_shortcut && key == KeyCode::Comma {
+            if is_down && !cfg!(target_os = "macos") {
+                self.client.open_settings();
+            }
+            return;
+        }
         let text = event.text.as_deref();
         self.client
             .press(Button::Key(key), is_down, event.repeat, text);
@@ -147,6 +166,41 @@ impl App {
             self.scrolled -= self.scrolled.signum();
             self.press(button, true);
             self.press(button, false);
+        }
+    }
+
+    /// Lets people choose another copy of Quake. That happens in a thread, so
+    /// that a game with others goes on.
+    #[cfg(target_os = "macos")]
+    fn import_data(&mut self) {
+        let Ok(place) = self.client.game_data() else {
+            return;
+        };
+        if std::mem::take(&mut self.client.wants_data) && self.import.is_none() {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            self.import = Some(receiver);
+            let place = place.clone();
+            std::thread::spawn(move || {
+                let result = crate::macos::choose_game(&place);
+                // Nobody listens any more if the app was closed.
+                let _ = sender.send(result.map_err(|e| e.to_string()));
+            });
+        }
+        let Some(Ok(result)) = self.import.as_ref().map(|import| import.try_recv()) else {
+            return;
+        };
+        self.import = None;
+        let opened = match result {
+            Ok(false) => return,
+            Ok(true) => {
+                let (dir, other_dir) = self.options.game_dirs(&place);
+                Library::open(&dir, Some(&other_dir)).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e),
+        };
+        match opened {
+            Ok(library) => self.client.change_library(library),
+            Err(e) => self.client.show_notice(&e),
         }
     }
 
@@ -172,7 +226,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler for App<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.screen.is_some() {
             return;
@@ -180,7 +234,10 @@ impl ApplicationHandler for App {
         match self.open(event_loop) {
             Ok(screen) => {
                 #[cfg(target_os = "macos")]
-                crate::macos::show_in_dock();
+                {
+                    crate::macos::show_in_dock();
+                    crate::macos::add_settings_item();
+                }
                 self.screen = Some(screen);
                 self.last_frame = Instant::now();
             }
@@ -233,6 +290,13 @@ impl ApplicationHandler for App {
         #[cfg(target_os = "macos")]
         if let Some(link) = crate::macos::take_link() {
             self.client.open_invitation(&link);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if crate::macos::take_settings_request() {
+                self.client.open_settings();
+            }
+            self.import_data();
         }
         self.update_window();
         if self.last_frame.elapsed() > MAX_PAUSE && self.client.is_shared() {

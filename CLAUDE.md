@@ -57,7 +57,7 @@ The single player program contains movement code of its own: jumping, friction i
 
 ## Conventions
 
-Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for the Quake folder, which it links as `gamedata` next to the settings. Opened `arquake://` links arrive there as Apple events.
+Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for a Quake folder or game file. `gamedata.rs` copies it to `gamedata` next to the settings, and only that place may ever be replaced or removed. Versions before 0.4 made a link there instead, which still works. The menu can change the copy while the app runs (`Client::change_library`). Opened `arquake://` links arrive there as Apple events.
 
 Movement runs in fixed 13 ms commands, because the result depends on command length. Rendering interpolates between the last two positions. The view angles are applied every frame.
 

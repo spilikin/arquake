@@ -1,20 +1,21 @@
-use std::error::Error;
 use std::io::{self, IsTerminal};
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
 use objc2::{AnyThread, MainThreadMarker, define_class, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSApplicationWillFinishLaunchingNotification, NSImage};
+use objc2_app_kit::{
+    NSApplication, NSApplicationWillFinishLaunchingNotification, NSImage, NSMenuItem,
+};
 use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSData, NSNotification, NSNotificationCenter,
     NSString,
 };
 
-use crate::options::GAME_FILE;
+use crate::gamedata::{self, Failure};
 
 /// Event class and number of an opened link, and the parameter with its text.
 const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
@@ -23,12 +24,15 @@ const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 /// A link that was opened and waits for the game.
 static LINK: Mutex<Option<String>> = Mutex::new(None);
 
+/// Whether the item for the settings was chosen.
+static SETTINGS: AtomicBool = AtomicBool::new(false);
+
 define_class!(
     // SAFETY: NSObject has no rules for subclasses, and there is no Drop.
     #[unsafe(super(NSObject))]
-    struct LinkReceiver;
+    struct Receiver;
 
-    impl LinkReceiver {
+    impl Receiver {
         #[unsafe(method(willFinishLaunching:))]
         fn will_finish_launching(&self, _: &NSNotification) {
             let manager = NSAppleEventManager::sharedAppleEventManager();
@@ -43,6 +47,11 @@ define_class!(
                     andEventID: GET_URL,
                 ];
             }
+        }
+
+        #[unsafe(method(showSettings:))]
+        fn show_settings(&self, _: &NSMenuItem) {
+            SETTINGS.store(true, Ordering::Relaxed);
         }
 
         #[unsafe(method(handleEvent:withReplyEvent:))]
@@ -64,7 +73,7 @@ define_class!(
 /// because the link that starts the app arrives while it launches.
 pub fn receive_links() {
     // SAFETY: NSObject can always be created like this.
-    let receiver: Retained<LinkReceiver> = unsafe { msg_send![LinkReceiver::alloc(), init] };
+    let receiver: Retained<Receiver> = unsafe { msg_send![Receiver::alloc(), init] };
     let center = NSNotificationCenter::defaultCenter();
     // SAFETY: the receiver has this method and stays forever.
     unsafe {
@@ -80,6 +89,40 @@ pub fn receive_links() {
 
 pub fn take_link() -> Option<String> {
     LINK.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+/// Adds the usual item to the menu bar that winit has made.
+pub fn add_settings_item() {
+    /// Below the item about the app and a line.
+    const POSITION: isize = 2;
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main_thread);
+    let menu = app.mainMenu().and_then(|bar| bar.itemAtIndex(0)?.submenu());
+    let Some(menu) = menu.filter(|menu| menu.numberOfItems() >= POSITION) else {
+        return;
+    };
+    // SAFETY: NSObject can always be created like this. The receiver has the
+    // method with this signature and stays forever.
+    let item = unsafe {
+        let receiver: Retained<Receiver> = msg_send![Receiver::alloc(), init];
+        let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+            main_thread.alloc(),
+            &NSString::from_str("Settings…"),
+            Some(sel!(showSettings:)),
+            &NSString::from_str(","),
+        );
+        item.setTarget(Some(&receiver));
+        std::mem::forget(receiver);
+        item
+    };
+    menu.insertItem_atIndex(&item, POSITION);
+    menu.insertItem_atIndex(&NSMenuItem::separatorItem(main_thread), POSITION + 1);
+}
+
+pub fn take_settings_request() -> bool {
+    SETTINGS.swap(false, Ordering::Relaxed)
 }
 
 /// Without an app bundle, macOS shows a generic icon unless the running program
@@ -115,59 +158,49 @@ pub fn show_error(message: &str) {
         activate
         display alert \"ARQuake\" message (item 1 of argv) as critical
     end run";
-    if let Err(e) = run_script(SCRIPT, &[message]) {
+    if let Err(e) = run_script("AppleScript", SCRIPT, &[message]) {
         eprintln!("cannot show a dialog: {e}");
     }
 }
 
-/// Asks for the folder of a Quake copy and remembers it as a link at `place`.
-/// Returns false if the user gave up.
-pub fn choose_game(place: &Path) -> Result<bool, Box<dyn Error>> {
+/// Asks for a Quake copy and imports it to `place`. Returns false if the user
+/// gave up.
+pub fn choose_game(place: &Path) -> Result<bool, Failure> {
     // The dialogs belong to another program, because winit insists on being the
-    // first to set up AppKit in this one.
-    const SCRIPT: &str = "on run argv
-        activate
-        return POSIX path of (choose folder with prompt (item 1 of argv))
-    end run";
-    let mut prompt =
-        "Choose the folder of your Quake copy. It contains the folder id1 or the file quake.arq.";
+    // first to set up AppKit in this one. AppleScript only has separate dialogs
+    // for files and folders.
+    const SCRIPT: &str = "ObjC.import('AppKit');
+    function run(argv) {
+        const app = $.NSApplication.sharedApplication;
+        app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+        const panel = $.NSOpenPanel.openPanel;
+        panel.canChooseFiles = true;
+        panel.canChooseDirectories = true;
+        panel.allowedFileTypes = $(['arq']);
+        panel.message = argv[0];
+        app.activateIgnoringOtherApps(true);
+        const isChosen = panel.runModal == $.NSModalResponseOK;
+        return isChosen ? ObjC.unwrap(panel.URL.path) : '';
+    }";
+    let mut prompt = "Choose the folder of your Quake copy, which contains the folder id1, \
+                      or a game file with the ending arq.";
     loop {
-        let Some(answer) = run_script(SCRIPT, &[prompt])? else {
+        let answer = run_script("JavaScript", SCRIPT, &[prompt])?;
+        let Some(answer) = answer.filter(|path| !path.is_empty()) else {
             return Ok(false);
         };
-        let Some(folder) = game_folder(Path::new(&answer)) else {
-            prompt =
-                "There is no Quake in that folder. Choose the one that contains id1 or quake.arq.";
-            continue;
-        };
-        if let Some(parent) = place.parent() {
-            std::fs::create_dir_all(parent)?;
+        if gamedata::import(Path::new(&answer), place)? {
+            return Ok(true);
         }
-        // Only an old link may go, never a folder with files.
-        if place.is_symlink() {
-            std::fs::remove_file(place)?;
-        }
-        symlink(folder, place)?;
-        return Ok(true);
+        prompt = "There is no Quake in that folder. Choose the one that contains id1, \
+                  or a game file with the ending arq.";
     }
 }
 
-/// People may also pick `id1` itself or the folder of the rerelease.
-fn game_folder(chosen: &Path) -> Option<PathBuf> {
-    let mut candidates = chosen.ancestors().take(3);
-    let found = candidates.find(|dir| {
-        let has_pak = |id1: &str| dir.join(id1).join("pak0.pak").is_file();
-        has_pak("rerelease/id1") || has_pak("id1") || dir.join(GAME_FILE).is_file()
-    })?;
-    let is_rerelease = found.file_name().is_some_and(|name| name == "rerelease");
-    let folder = if is_rerelease { found.parent()? } else { found };
-    Some(folder.to_path_buf())
-}
-
-/// Runs an AppleScript. Returns `None` if the user cancelled it.
-fn run_script(script: &str, args: &[&str]) -> io::Result<Option<String>> {
+/// Runs a script for macOS. Returns `None` if the user cancelled it.
+fn run_script(language: &str, script: &str, args: &[&str]) -> io::Result<Option<String>> {
     let output = Command::new("/usr/bin/osascript")
-        .args(["-e", script])
+        .args(["-l", language, "-e", script])
         .args(args)
         .output()?;
     if output.status.success() {
@@ -179,28 +212,5 @@ fn run_script(script: &str, args: &[&str]) -> io::Result<Option<String>> {
         Ok(None)
     } else {
         Err(io::Error::other(message.trim().to_string()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_the_game_from_any_of_its_folders() {
-        let root = std::env::temp_dir().join(format!("arquake-folders-{}", std::process::id()));
-        for id1 in ["id1", "rerelease/id1"] {
-            std::fs::create_dir_all(root.join("game").join(id1)).unwrap();
-            std::fs::write(root.join("game").join(id1).join("pak0.pak"), "").unwrap();
-        }
-        std::fs::create_dir_all(root.join("other")).unwrap();
-        let game = Some(root.join("game"));
-        for chosen in ["game", "game/id1", "game/rerelease", "game/rerelease/id1"] {
-            assert_eq!(game_folder(&root.join(chosen)), game, "{chosen}");
-        }
-        assert_eq!(game_folder(&root.join("other")), None);
-        std::fs::write(root.join("other").join(GAME_FILE), "").unwrap();
-        assert_eq!(game_folder(&root.join("other")), Some(root.join("other")));
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

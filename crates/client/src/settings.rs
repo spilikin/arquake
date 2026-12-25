@@ -10,6 +10,7 @@ use winit::keyboard::KeyCode;
 
 const FILE: &str = "settings.txt";
 const IDENTITY_FILE: &str = "identity";
+const GAME_DATA: &str = "gamedata";
 const MAX_RECENT: usize = 5;
 
 /// Something that can be pressed.
@@ -204,6 +205,16 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Forgets everything but who plays and how to reach others.
+    pub fn reset(&mut self) {
+        let old = std::mem::take(self);
+        self.player = old.player;
+        self.address = old.address;
+        self.recent = old.recent;
+        self.internet = old.internet;
+        self.relay = old.relay;
+    }
+
     pub fn action(&self, button: Button) -> Option<Action> {
         self.buttons.get(&button).copied()
     }
@@ -397,6 +408,11 @@ impl Storage {
         }
     }
 
+    /// Where the app keeps its copy of Quake.
+    pub fn game_data(&self) -> io::Result<PathBuf> {
+        Ok(self.dir()?.join(GAME_DATA))
+    }
+
     pub fn read_game(&self, name: &str) -> io::Result<Vec<u8>> {
         fs::read(self.dir()?.join(format!("{name}.sav")))
     }
@@ -445,6 +461,26 @@ mod tests {
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
         assert_eq!(settings.action(Button::WheelDown), Some(Action::Jump));
         assert_eq!(settings.buttons(Action::Jump).count(), 1);
+    }
+
+    #[test]
+    fn a_reset_keeps_friends_and_name() {
+        let mut settings = Settings {
+            fov: 120.0,
+            address: "10.0.0.2".into(),
+            ..Settings::default()
+        };
+        settings.remember("Ann", "10.0.0.2");
+        settings.player.name = "Bob".into();
+        settings.unbind(Action::Jump);
+        settings.reset();
+        let mut expected = Settings {
+            address: "10.0.0.2".into(),
+            ..Settings::default()
+        };
+        expected.remember("Ann", "10.0.0.2");
+        expected.player.name = "Bob".into();
+        assert_eq!(settings, expected);
     }
 
     #[test]

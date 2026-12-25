@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::error::Error;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use internet::{Door, Invitation};
@@ -12,6 +13,7 @@ use winit::keyboard::KeyCode;
 
 use crate::audio::Audio;
 use crate::game::{Change, Game, Input};
+use crate::gamedata;
 use crate::hud;
 use crate::library::Library;
 use crate::menu::{Context, HostChoice, Hosting, Menu, NUM_SLOTS, Request};
@@ -47,6 +49,10 @@ pub struct Client {
     time: f64,
     /// The renderer still has a level that is over.
     is_stale: bool,
+    /// The renderer still has the pictures of another copy of Quake.
+    has_old_pictures: bool,
+    /// Somebody wants to choose another copy of Quake.
+    pub wants_data: bool,
     pub is_over: bool,
 }
 
@@ -89,6 +95,8 @@ impl Client {
             held: HashSet::new(),
             time: 0.0,
             is_stale: false,
+            has_old_pictures: false,
+            wants_data: false,
             is_over: false,
         }
     }
@@ -301,6 +309,31 @@ impl Client {
         self.held.clear();
     }
 
+    pub fn open_settings(&mut self) {
+        self.open_menu();
+        self.menu = Some(Menu::for_settings(&self.settings));
+        self.chat = None;
+    }
+
+    /// Where the app keeps its copy of Quake.
+    pub fn game_data(&self) -> std::io::Result<PathBuf> {
+        self.storage.game_data()
+    }
+
+    /// Goes on with another copy of Quake.
+    pub fn change_library(&mut self, library: Library) {
+        self.replace_game(None);
+        self.library = Rc::new(library);
+        self.audio.set_library(Rc::clone(&self.library));
+        self.slots.clear();
+        self.has_old_pictures = true;
+        self.show_notice(&format!("Now playing {}.", self.library.edition));
+    }
+
+    pub fn show_notice(&mut self, text: &str) {
+        self.menu = Some(Menu::with_notice(&self.settings, wrap(text, 34)));
+    }
+
     /// A button goes down or up. `text` is what it types.
     pub fn press(&mut self, button: Button, is_down: bool, is_repeat: bool, text: Option<&str>) {
         if !is_down {
@@ -425,6 +458,27 @@ impl Client {
                 if let Some(game) = &mut self.game {
                     game.send(&ClientMessage::Info(info));
                 }
+            }
+            Request::ResetSettings => {
+                self.settings.reset();
+                self.storage.save_settings(&self.settings);
+                self.audio
+                    .set_volume(self.settings.volume, self.settings.music);
+            }
+            Request::ChooseData if cfg!(target_os = "macos") => {
+                self.wants_data = true;
+                if let Some(menu) = &mut self.menu {
+                    menu.notify("Choose a folder or a file in the\nwindow that opens. Copying it can\ntake a moment.");
+                }
+            }
+            Request::ChooseData => return Err("choose Quake with the option --basedir".into()),
+            Request::RemoveData => {
+                if !gamedata::remove(&self.game_data()?)? {
+                    return Err(
+                        "this app has no Quake of its own, it runs from another folder".into(),
+                    );
+                }
+                self.is_over = true;
             }
             Request::Quit => self.is_over = true,
         }
@@ -554,6 +608,9 @@ impl Client {
     pub fn update(&mut self, renderer: &mut Renderer) -> Result<bool, render::Error> {
         if std::mem::take(&mut self.is_stale) {
             renderer.unload_map();
+        }
+        if std::mem::take(&mut self.has_old_pictures) {
+            renderer.load_pictures(self.library.pictures.data())?;
         }
         let Some(game) = &mut self.game else {
             return Ok(false);
@@ -696,7 +753,7 @@ fn wrap(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use winit::keyboard::KeyCode::{ArrowDown, Enter, Escape, KeyR, KeyW};
 
     const FRAME: f64 = 1.0 / 60.0;
@@ -913,6 +970,47 @@ mod tests {
         assert!(client.game().unwrap().is_remote());
         client.open_invitation("arquake://join/nonsense");
         assert!(client.menu.is_some());
+    }
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn the_settings_replace_and_remove_the_game() {
+        let dir = std::env::temp_dir().join(format!("arquake-data-{}", std::process::id()));
+        let mut client = client(Some(dir.clone()));
+        let place = client.game_data().unwrap();
+        std::fs::create_dir_all(place.join("id1")).unwrap();
+        client.settings.fov = 120.0;
+        client.open_settings();
+        for key in [KeyCode::ArrowUp, Enter, ArrowDown, ArrowDown, Enter, Enter] {
+            tap(&mut client, key);
+            client.frame(FRAME, SIZE);
+        }
+        assert_eq!(client.settings.fov, 90.0);
+        assert!(!client.is_over && place.exists());
+
+        for key in [KeyCode::ArrowUp, KeyCode::ArrowUp, Enter] {
+            tap(&mut client, key);
+        }
+        assert!(client.wants_data || !cfg!(target_os = "macos"));
+        let data = std::env::var_os("ARQUAKE_DATA").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata"),
+            PathBuf::from,
+        );
+        client.change_library(Library::open(&data.join("id1"), None).unwrap());
+        client.frame(FRAME, SIZE);
+        tap(&mut client, Enter);
+        tap(&mut client, Enter);
+        tap(&mut client, Enter);
+        run(&mut client, 5, FRAME);
+        assert_eq!(client.game().unwrap().level().unwrap().0.map, "start");
+
+        client.open_settings();
+        for key in [KeyCode::ArrowUp, Enter, ArrowDown, Enter, KeyCode::KeyY] {
+            tap(&mut client, key);
+        }
+        let is_gone = !place.exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(client.is_over && is_gone);
     }
 
     #[test]

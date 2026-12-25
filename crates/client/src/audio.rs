@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use pmove::Vec3;
@@ -46,7 +46,7 @@ const MIN_AMBIENCE: f32 = 8.0 / 255.0;
 
 /// Hands sounds to the mixer. Without an output, the game goes on silently.
 pub struct Audio {
-    library: Rc<Library>,
+    library: RefCell<Rc<Library>>,
     output: Option<Output>,
     /// The music that is playing, 0 for none.
     track: Cell<u8>,
@@ -56,7 +56,7 @@ impl Audio {
     pub fn open(library: Rc<Library>) -> Self {
         let output = Output::open().map_err(|e| eprintln!("{e}")).ok();
         let audio = Self {
-            library,
+            library: RefCell::new(library),
             output,
             track: Cell::new(0),
         };
@@ -66,10 +66,17 @@ impl Audio {
 
     pub fn silent(library: Rc<Library>) -> Self {
         Self {
-            library,
+            library: RefCell::new(library),
             output: None,
             track: Cell::new(0),
         }
+    }
+
+    /// Goes on with the sounds of another game.
+    pub fn set_library(&self, library: Rc<Library>) {
+        self.stop_all();
+        self.library.replace(library);
+        self.load(&[], &[]);
     }
 
     fn change(&self, change: impl FnOnce(&mut Mixer) + Send + 'static) {
@@ -83,10 +90,11 @@ impl Audio {
         if self.output.is_none() {
             return;
         }
-        let own = OWN_SOUNDS.iter().map(|name| self.library.sound(name));
+        let library = self.library.borrow();
+        let own = OWN_SOUNDS.iter().map(|name| library.sound(name));
         let level = names.iter().map(|name| {
             let is_used = !name.is_empty();
-            is_used.then(|| self.library.sound(name)).flatten()
+            is_used.then(|| library.sound(name)).flatten()
         });
         let sounds = own.chain(level).collect();
         let loops: Vec<Start> = ambients
@@ -107,7 +115,7 @@ impl Audio {
     }
 
     pub fn add(&self, name: &str) {
-        let sound = self.library.sound(name);
+        let sound = self.library.borrow().sound(name);
         self.change(move |mixer| mixer.add(sound));
     }
 
@@ -174,7 +182,7 @@ impl Audio {
             return;
         };
         if self.track.replace(track) != track {
-            let data = self.library.music(track);
+            let data = self.library.borrow().music(track);
             let music = data.map(|data| Music::start(data, output.rate));
             self.change(move |mixer| mixer.set_music(music));
         }

@@ -55,6 +55,10 @@ pub enum Request {
     RemoveGuest(usize),
     /// The settings were changed.
     Apply,
+    ResetSettings,
+    /// Take another copy of Quake.
+    ChooseData,
+    RemoveData,
     Quit,
 }
 
@@ -100,6 +104,9 @@ enum Page {
     Setup,
     Options,
     Keys,
+    Data,
+    RemoveData,
+    ResetSettings,
     Help,
     Quit,
 }
@@ -153,6 +160,14 @@ impl Menu {
         }
     }
 
+    pub fn for_settings(settings: &Settings) -> Self {
+        Self {
+            page: Page::Options,
+            path: vec![(Page::Main, 2)],
+            ..Self::new(settings)
+        }
+    }
+
     pub fn notify(&mut self, notice: &str) {
         self.notice = Some(notice.into());
     }
@@ -160,14 +175,14 @@ impl Menu {
     fn rows(&self, ctx: &Context) -> usize {
         match self.page {
             Page::Main => 5,
-            Page::Single | Page::Multi => 3,
+            Page::Single | Page::Multi | Page::Data => 3,
             Page::Load | Page::Save => NUM_SLOTS,
             Page::Join => 1 + ctx.settings.recent.len(),
-            Page::Quit | Page::Help => 1,
+            Page::Quit | Page::Help | Page::RemoveData | Page::ResetSettings => 1,
             Page::Host => 7,
             Page::Hosting => hosting_rows(ctx).len(),
             Page::Setup => 4,
-            Page::Options => 10,
+            Page::Options => 11,
             Page::Keys => ACTIONS.len(),
         }
     }
@@ -214,8 +229,9 @@ impl Menu {
             }
             return None;
         }
-        if self.page == Page::Quit && button == Button::Key(KeyCode::KeyY) {
-            return Some(Request::Quit);
+        let is_question = [Page::Quit, Page::RemoveData, Page::ResetSettings].contains(&self.page);
+        if is_question && button == Button::Key(KeyCode::KeyY) {
+            return self.select(ctx);
         }
         if self.edit(button, text) {
             return None;
@@ -290,6 +306,11 @@ impl Menu {
             Page::Multi => &[Page::Join, Page::Host, Page::Setup][..],
             Page::Single if self.row > 0 => &[Page::Single, Page::Load, Page::Save][..],
             Page::Options if self.row == 0 => &[Page::Keys][..],
+            Page::Options if self.row == 10 => {
+                self.open(Page::Data);
+                return None;
+            }
+            Page::Data if self.row > 0 => &[Page::Data, Page::RemoveData, Page::ResetSettings][..],
             _ => &[],
         };
         if let Some(&page) = pages.get(self.row) {
@@ -321,6 +342,12 @@ impl Menu {
                 }
             },
             Page::Quit => Request::Quit,
+            Page::Data => Request::ChooseData,
+            Page::RemoveData => Request::RemoveData,
+            Page::ResetSettings => {
+                self.back(ctx);
+                Request::ResetSettings
+            }
             Page::Setup if self.row == 3 => return self.back(ctx),
             Page::Keys => {
                 self.is_binding = true;
@@ -470,6 +497,26 @@ impl Menu {
             Page::Hosting => draw_hosting(&mut pen, ctx, self.row),
             Page::Setup => self.draw_setup(&mut pen, ctx),
             Page::Options => draw_options(&mut pen, ctx.settings, self.row),
+            Page::Data => {
+                pen.title("p_option");
+                let line = format!("Playing {}", ctx.library.edition);
+                pen.text(&line, 24.0, 28, Font::White);
+                let rows = [
+                    ("Quake", "choose a folder or file"),
+                    ("", "remove from this app"),
+                    ("Settings", "reset"),
+                ];
+                pen.rows(&rows.map(|(label, value)| (label, value.into())), self.row);
+            }
+            Page::RemoveData => pen.message(
+                "Remove Quake from this app?\n\nSaved games and settings stay,\n\
+                 and so do your original files.\nThe app closes and asks for\n\
+                 Quake the next time.\n\nPress Y or Enter to remove it.",
+            ),
+            Page::ResetSettings => pen.message(
+                "Reset options and controls?\n\nYour name, friends and saved\n\
+                 games stay.\n\nPress Y or Enter to reset them.",
+            ),
             Page::Keys => self.draw_keys(&mut pen, ctx.settings),
             Page::Help => pen.picture(&format!("help{}", self.help_page), 0.0, 0.0),
             Page::Quit => pen.message("Do you really want to quit?\n\nPress Y or Enter to quit."),
@@ -601,6 +648,7 @@ fn draw_options(pen: &mut Pen, s: &Settings, row: usize) {
         ("Field of view", format!("{:.0}", s.fov)),
         ("Show speed", switch(s.show_speed)),
         ("Fullscreen", switch(s.fullscreen)),
+        ("Game data, reset", String::new()),
     ];
     pen.title("p_option");
     pen.rows(&rows, row);

@@ -39,6 +39,8 @@ pub struct Library {
     palette: Palette,
     pub pictures: Pictures,
     pub is_registered: bool,
+    /// Which Quake this is, for people.
+    pub edition: &'static str,
     /// Server and client on the same computer share the map.
     last_map: RefCell<Option<(String, LoadedMap)>>,
     sounds: RefCell<HashMap<String, Option<Arc<Sound>>>>,
@@ -85,7 +87,15 @@ impl Library {
         let texts = files.read("localization/loc_english.txt");
         let texts = Texts::parse(&String::from_utf8_lossy(&texts.unwrap_or_default()));
         let palette = Palette::parse(&files.read("gfx/palette.lmp")?)?;
+        let edition = if dir.is_file() {
+            "a single game file"
+        } else if dir.ends_with("rerelease/id1") {
+            "the rerelease of 2021"
+        } else {
+            "the original of 1996"
+        };
         Ok(Self {
+            edition,
             pictures: Pictures::load(&files, &palette)?,
             texts: Rc::new(texts),
             palette,
