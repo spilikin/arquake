@@ -217,6 +217,13 @@ impl Server {
         std::array::from_fn(|i| self.global_num(self.globals.parm1 + i))
     }
 
+    /// The skill for the next level. Players choose it by walking through one
+    /// of the halls in the first map.
+    pub fn skill(&self) -> u8 {
+        let skill = self.cvars.get("skill").and_then(|s| s.trim().parse().ok());
+        skill.map_or(1.0, |skill: f32| skill.clamp(0.0, 3.0)) as u8
+    }
+
     /// What the player takes to the next level.
     pub fn carry_over(&mut self) -> Result<Carried> {
         self.call_with(self.vm.global(self.globals.SetChangeParms), PLAYER, WORLD)?;

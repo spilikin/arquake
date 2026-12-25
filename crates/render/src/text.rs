@@ -7,13 +7,26 @@ use crate::textures::Image;
 /// The font holds 16 by 16 characters of 8 by 8 texels.
 const FONT_SIZE: usize = 128;
 const CHARACTER: f32 = 8.0;
-const MAX_CHARACTERS: usize = 256;
+const MAX_CHARACTERS: usize = 4096;
 /// Text scales in whole steps, one per this many screen rows.
 const ROWS_PER_SCALE: u32 = 400;
 
 type Vertex = [f32; 4];
 
-/// Draws one centered line of text near the bottom of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    TopLeft,
+    Middle,
+    Bottom,
+}
+
+/// Lines of text at some place of the screen.
+#[derive(Clone, Debug)]
+pub struct Text {
+    pub place: Place,
+    pub text: String,
+}
+
 pub(crate) struct TextLayer {
     pipeline: wgpu::RenderPipeline,
     font: wgpu::BindGroup,
@@ -82,8 +95,9 @@ impl TextLayer {
         })
     }
 
-    pub fn prepare(&mut self, queue: &wgpu::Queue, text: &str, screen: [u32; 2]) {
-        let vertices = layout(text, screen);
+    pub fn prepare(&mut self, queue: &wgpu::Queue, texts: &[Text], screen: [u32; 2]) {
+        let characters = texts.iter().flat_map(|text| layout(text, screen));
+        let vertices: Vec<Vertex> = characters.take(MAX_CHARACTERS).flatten().collect();
         self.count = vertices.len() as u32;
         queue.write_buffer(&self.vertices, 0, bytemuck::cast_slice(&vertices));
     }
@@ -99,26 +113,38 @@ impl TextLayer {
 }
 
 /// Two triangles per character: clip position, then font texel.
-fn layout(text: &str, screen: [u32; 2]) -> Vec<Vertex> {
-    let characters = text.bytes().take(MAX_CHARACTERS);
+fn layout(text: &Text, screen: [u32; 2]) -> Vec<[Vertex; 6]> {
     let size = CHARACTER * (screen[1] / ROWS_PER_SCALE).max(1) as f32;
     let [width, height] = screen.map(|n| n as f32);
-    let left = ((width - characters.len() as f32 * size) / 2.0).floor();
-    let top = height - 4.0 * size;
-    characters
-        .enumerate()
-        .flat_map(|(i, c)| {
-            let x = left + i as f32 * size;
-            let (column, row) = (f32::from(c % 16), f32::from(c / 16));
-            [(0, 0), (1, 0), (0, 1), (0, 1), (1, 0), (1, 1)].map(|(dx, dy)| {
+    let lines: Vec<&str> = text.text.trim_end().lines().collect();
+    let top = match text.place {
+        Place::TopLeft => size,
+        Place::Middle => (height * 0.35 - lines.len() as f32 * size / 2.0).max(size),
+        Place::Bottom => height - (lines.len() + 1) as f32 * size,
+    };
+    let mut characters = Vec::new();
+    for (row, line) in lines.iter().enumerate() {
+        let len = line.chars().count() as f32;
+        let left = match text.place {
+            Place::TopLeft => size,
+            Place::Middle | Place::Bottom => (width - len * size) / 2.0,
+        };
+        let (left, top) = (left.floor(), top.floor() + row as f32 * size);
+        for (column, c) in line.chars().enumerate() {
+            let x = left + column as f32 * size;
+            let c = u8::try_from(c).unwrap_or(b'?');
+            let (font_x, font_y) = (f32::from(c % 16), f32::from(c / 16));
+            let corners = [(0, 0), (1, 0), (0, 1), (0, 1), (1, 0), (1, 1)];
+            characters.push(corners.map(|(dx, dy)| {
                 let (dx, dy) = (dx as f32, dy as f32);
                 [
                     (x + dx * size) / width * 2.0 - 1.0,
                     1.0 - (top + dy * size) / height * 2.0,
-                    (column + dx) * CHARACTER,
-                    (row + dy) * CHARACTER,
+                    (font_x + dx) * CHARACTER,
+                    (font_y + dy) * CHARACTER,
                 ]
-            })
-        })
-        .collect()
+            }));
+        }
+    }
+    characters
 }

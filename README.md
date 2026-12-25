@@ -5,8 +5,9 @@ A modern port of the Quake engine to Rust. macOS and Apple Silicon first.
 Player movement is the original QuakeWorld physics, air steering and bunny
 hopping included. It is tested to match the original C code bit for bit.
 
-**Status:** you can run, jump and swim through real maps. Game logic, sound,
-models and networking are not there yet.
+**Status:** single player works: monsters, weapons,
+items, doors, lifts and level changes, driven by the original QuakeC game code.
+Sound, particles, sprites, menus, saved games and networking are not there yet.
 
 ## Run
 
@@ -22,18 +23,20 @@ Then:
 
 ```sh
 cargo run --release
-cargo run --release -- --map start --fullscreen
+cargo run --release -- --map start --skill 2
 cargo run --release -- --help
 ```
 
 | Key | Action |
 | --- | --- |
 | WASD, mouse | move, look |
+| Left mouse button | attack |
+| 1 to 8, wheel | choose a weapon |
 | Space | jump, swim up |
 | C | sink in water |
 | F | fly through walls |
 | V | speed display |
-| R | restart |
+| R | restart the level |
 | F11 | fullscreen |
 | Esc | quit |
 

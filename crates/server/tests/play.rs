@@ -226,6 +226,31 @@ fn lava_kills_and_a_button_restarts() {
     assert_eq!(server.exit(), Some(&Exit::Restart));
 }
 
+#[test]
+#[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+fn halls_of_the_first_map_set_the_skill() {
+    let mut server = Data::original().start("start", &NORMAL, None).unwrap();
+    assert_eq!(server.skill(), 1);
+    let hall = entity(&server, |e| {
+        e.class() == "trigger_setskill" && e.get("message") == Some("2")
+    });
+    let (mins, maxs) = bounds(&server, model(&hall));
+    // Walking in matters, because a teleporter is right behind.
+    let mut before = (mins + maxs) * 0.5;
+    before[1] = mins[1] - 100.0;
+    fly_to(&mut server, before);
+    let north = UserCmd {
+        msec: 13,
+        angles: Vec3::new(0.0, 90.0, 0.0),
+        forward_move: 400,
+        ..Default::default()
+    };
+    for _ in 0..60 {
+        server.run_command(&north).unwrap();
+    }
+    assert_eq!(server.skill(), 2);
+}
+
 /// A place with some depth and room around it.
 fn find_liquid(server: &Server, wanted: Contents, depth: f32) -> Vec3 {
     let hulls = server.map().hulls(0);

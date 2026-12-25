@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 arquake is a modern port of the Quake engine to Rust. It is optimized for Apple Silicon and targets macOS first. Player movement must reproduce the original QuakeWorld physics, including air steering.
 
-**Status:** you can run through real maps. There is no server, QuakeC, networking, sound, models or menus yet, so doors and lifts stay where they start.
+**Status:** the single player game runs on a local server with the original QuakeC code. There is no sound, networking, menus or saved games yet, and particles, sprites and dynamic lights are not drawn.
 
 ## Commands
 
@@ -16,7 +16,7 @@ cargo run --release -- --map start --screenshot out.png   # check rendering with
 cargo test --workspace                           # about 15 s, skips tests that need game data
 cargo test --workspace -- --include-ignored      # also the tests on real maps
 cargo test -p pmove steps_up                     # a single test, by name
-cargo run --release -p render --example frame_time -- gamedata/rerelease/id1 e1m1
+cargo run --release -- --map e1m3 --benchmark    # drawing times at 3456x2234
 cargo clippy --workspace --all-targets
 cargo fmt
 ```
@@ -26,8 +26,18 @@ cargo fmt
 - `crates/pmove`: the movement code used by both server and client prediction. No dependencies and no global state. `player_move` takes the player state, one command, the physics parameters and the nearby solids. It does not split commands over 50 ms. Callers must do it, because the server runs QuakeC between the halves.
 - `crates/pmove-reference`: test only. Compiles the original `pmove.c` from `Quake/` and checks that the port gives bit-identical results on random input and on real maps. Without `Quake/` it builds empty, so run it with the checkout present after any change to `pmove`.
 - `crates/formats`: pak, wad, palette, BSP 29 and BSP2, `.lit` colored light, entity text. All offsets and indices are checked while loading, so users of a loaded `Bsp` can index freely. Its hulls plug directly into `pmove`.
-- `crates/render`: wgpu renderer. Works in a window or offscreen. The whole map is one vertex buffer; the index buffer is rebuilt when the camera enters another BSP leaf.
-- `crates/client`: the `arquake` binary. `game.rs` is independent of window and renderer setup. `level.rs` places doors, lifts and trains where QuakeC would put them at map start.
+- `crates/progs`: loads and interprets QuakeC programs. Knows nothing about the game. `Vm::run` returns `Step::Engine(function)` when the program calls the engine; the caller does the work and runs on, so engine functions can call QuakeC again.
+- `crates/server`: entities, physics, monster movement, the engine functions of QuakeC and the player. `run_command` advances the world by one player command. `tests/maps.rs` runs every map with every available program, `tests/play.rs` plays (doors, lifts, combat, exits).
+- `crates/render`: wgpu renderer. Works in a window or offscreen. Each map is one vertex buffer. The indices of its moving parts are fixed, those of the world are rebuilt when the camera enters another BSP leaf. Everything drawn has an entry in one instance buffer; entry 0 is the world.
+- `crates/client`: the `arquake` binary. `game.rs` is independent of window and renderer setup, `level.rs` loads levels, `entities.rs` smooths movement between server steps.
+
+## Game programs
+
+The server runs two kinds of `progs.dat`, told apart by the header CRC (`Dialect`): the one from the pak files (single player, monsters) and QuakeWorld's `qwprogs.dat` (deathmatch only, no monsters, used with `--deathmatch` if it lies in the game directory). Fields and globals are looked up by name, because their positions differ. The rerelease program also calls engine functions by name (`ex_...`) and prints `$qc_...` keys that `Texts` translates.
+
+The single player program contains movement code of its own: jumping, friction in water, leaving water. The player must still move like in QuakeWorld, so the server hides the jump button from it, sets `frametime` to 0 during `PlayerPreThink` and undoes its water jump. `single_player_quakec_does_not_change_movement` checks this bit for bit.
+
+## Conventions
 
 Movement runs in fixed 13 ms commands, because the result depends on command length. Rendering interpolates between the last two positions. The view angles are applied every frame.
 

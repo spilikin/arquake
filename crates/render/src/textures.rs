@@ -11,12 +11,17 @@ pub(crate) struct Image {
 
 impl Image {
     pub fn wall(texture: &Texture, palette: &Palette) -> Self {
-        let pixels = texture.pixels.iter().map(|&index| {
+        Self::indexed([texture.width, texture.height], &texture.pixels, palette)
+    }
+
+    /// A wall texture or the skin of a model.
+    pub fn indexed(size: [u32; 2], pixels: &[u8], palette: &Palette) -> Self {
+        let pixels = pixels.iter().map(|&index| {
             let [r, g, b] = palette.rgb(index);
             [r, g, b, 255 * Palette::is_fullbright(index) as u8]
         });
         Self {
-            size: [texture.width, texture.height],
+            size,
             pixels: pixels.collect(),
         }
     }

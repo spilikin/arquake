@@ -11,4 +11,5 @@ formats.workspace = true
 pmove.workspace = true
 png = "0.18"
 render.workspace = true
+server.workspace = true
 winit = "0.30"

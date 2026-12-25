@@ -5,14 +5,14 @@ use std::f32::consts::PI;
 use pmove::{Vec3, angle_vectors};
 use render::Camera;
 
-pub const VIEW_HEIGHT: f32 = 22.0;
-
 const ROLL_ANGLE: f32 = 2.0;
 const ROLL_SPEED: f32 = 200.0;
 const BOB: f32 = 0.02;
 const BOB_CYCLE: f64 = 0.6;
 const STEP_SPEED: f32 = 80.0;
 const MAX_STEP_LAG: f32 = 12.0;
+/// Lying on the side.
+const DEAD_ROLL: f32 = 80.0;
 
 /// Turns the player's position into a camera: bobbing, leaning into strafes
 /// and gliding up stairs.
@@ -26,11 +26,18 @@ pub struct View {
 pub struct Motion {
     pub origin: Vec3,
     pub velocity: Vec3,
+    /// From the middle of the player to the eyes.
+    pub view_offset: Vec3,
     pub on_ground: bool,
     pub flying: bool,
+    pub dead: bool,
 }
 
 impl View {
+    pub fn bob(&self) -> f32 {
+        self.bob
+    }
+
     pub fn update(&mut self, motion: &Motion, angles: Vec3, frame_time: f64) -> Camera {
         self.update_bob(motion, frame_time);
 
@@ -43,10 +50,14 @@ impl View {
             self.smooth_z = z;
         }
 
-        let mut position = motion.origin;
-        position[2] = self.smooth_z + VIEW_HEIGHT + self.bob;
+        let mut position = motion.origin + motion.view_offset;
+        position[2] += self.smooth_z - z + self.bob;
         let mut angles = angles;
-        angles[2] = roll(angles, motion.velocity);
+        angles[2] = if motion.dead {
+            DEAD_ROLL
+        } else {
+            roll(angles, motion.velocity)
+        };
         Camera { position, angles }
     }
 
@@ -76,12 +87,16 @@ fn roll(angles: Vec3, velocity: Vec3) -> f32 {
 mod tests {
     use super::*;
 
+    const VIEW_HEIGHT: f32 = 22.0;
+
     fn standing(z: f32) -> Motion {
         Motion {
             origin: Vec3::new(0.0, 0.0, z),
             velocity: Vec3::ZERO,
+            view_offset: Vec3::new(0.0, 0.0, VIEW_HEIGHT),
             on_ground: true,
             flying: false,
+            dead: false,
         }
     }
 

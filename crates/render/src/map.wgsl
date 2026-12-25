@@ -1,24 +1,3 @@
-struct Frame {
-    position: vec3f,
-    time: f32,
-    forward: vec3f,
-    fog_density: f32,
-    right: vec3f,
-    sky_fog: f32,
-    up: vec3f,
-    padding: f32,
-    fog_color: vec4f,
-    light_styles: array<vec4f, 16>,
-}
-
-@group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var light_atlas: texture_2d<f32>;
-@group(0) @binding(2) var light_sampler: sampler;
-@group(0) @binding(3) var wall_sampler: sampler;
-@group(1) @binding(0) var base: texture_2d<f32>;
-@group(1) @binding(1) var clouds: texture_2d<f32>;
-
-const NEAR = 2.0;
 const NO_STYLE = 255u;
 
 struct Vertex {
@@ -28,6 +7,10 @@ struct Vertex {
     @location(3) light_step: f32,
     @location(4) alpha: f32,
     @location(5) styles: vec4u,
+    // Rows of the matrix that puts the model into the world.
+    @location(6) row_x: vec4f,
+    @location(7) row_y: vec4f,
+    @location(8) row_z: vec4f,
 }
 
 struct Fragment {
@@ -43,27 +26,17 @@ struct Fragment {
 
 @vertex
 fn vertex(v: Vertex) -> Fragment {
-    let d = v.position - frame.position;
+    let local = vec4f(v.position, 1.0);
+    let position = vec3f(dot(v.row_x, local), dot(v.row_y, local), dot(v.row_z, local));
     var out: Fragment;
-    out.clip = vec4f(dot(d, frame.right), dot(d, frame.up), NEAR, dot(d, frame.forward));
-    out.position = v.position;
+    out.clip = project(position - frame.position);
+    out.position = position;
     out.texel = v.texel;
     out.light = v.light;
     out.light_step = v.light_step;
     out.alpha = v.alpha;
     out.styles = v.styles;
     return out;
-}
-
-/// Samples with hard texel edges that are smoothed over one screen pixel.
-fn sharp_sample(texel: vec2f) -> vec4f {
-    let size = vec2f(textureDimensions(base));
-    let dx = dpdx(texel);
-    let dy = dpdy(texel);
-    let footprint = max(abs(dx) + abs(dy), vec2f(1e-5));
-    let edge = floor(texel + 0.5);
-    let sharp = edge + clamp((texel - edge) / footprint, vec2f(-0.5), vec2f(0.5));
-    return textureSampleGrad(base, wall_sampler, sharp / size, dx / size, dy / size);
 }
 
 fn light_at(in: Fragment) -> vec3f {
@@ -83,11 +56,6 @@ fn light_at(in: Fragment) -> vec3f {
     }
     // Stored light of one half is normal brightness.
     return sum * 2.0;
-}
-
-fn with_fog(color: vec3f, position: vec3f) -> vec3f {
-    let depth = frame.fog_density * distance(position, frame.position);
-    return mix(frame.fog_color.rgb, color, exp(-depth * depth));
 }
 
 @fragment

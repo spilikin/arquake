@@ -5,21 +5,25 @@ use std::time::Instant;
 use render::Renderer;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::Assets;
 use crate::game::{Game, Input};
 use crate::options::Options;
 
-pub fn run(game: Game, assets: Assets, options: &Options) -> Result<(), Box<dyn Error>> {
+/// What the game code understands as "next weapon" and "previous weapon".
+const NEXT_WEAPON: u8 = 10;
+const PREVIOUS_WEAPON: u8 = 12;
+
+pub fn run(game: Game, options: &Options) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
         game,
-        assets,
         title: format!("arquake: {}", options.map),
         fullscreen: options.fullscreen,
         screen: None,
@@ -39,7 +43,6 @@ struct Screen {
 
 struct App {
     game: Game,
-    assets: Assets,
     title: String,
     fullscreen: bool,
     screen: Option<Screen>,
@@ -58,7 +61,9 @@ impl App {
             .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let mut renderer = Renderer::for_window(window.clone(), window.inner_size().into())?;
-        self.assets.load(&mut renderer, &self.game.level)?;
+        self.game
+            .library()
+            .show(self.game.server(), &mut renderer)?;
         Ok(Screen { window, renderer })
     }
 
@@ -92,7 +97,19 @@ impl App {
             _ if !down || repeat => {}
             KeyCode::KeyF => self.game.toggle_flying(),
             KeyCode::KeyV => self.game.show_speed = !self.game.show_speed,
-            KeyCode::KeyR => self.game.respawn(),
+            KeyCode::KeyR => {
+                if let Err(e) = self.game.restart() {
+                    self.fail(event_loop, e);
+                }
+            }
+            KeyCode::Digit1 => self.game.select(1),
+            KeyCode::Digit2 => self.game.select(2),
+            KeyCode::Digit3 => self.game.select(3),
+            KeyCode::Digit4 => self.game.select(4),
+            KeyCode::Digit5 => self.game.select(5),
+            KeyCode::Digit6 => self.game.select(6),
+            KeyCode::Digit7 => self.game.select(7),
+            KeyCode::Digit8 => self.game.select(8),
             KeyCode::Escape => event_loop.exit(),
             KeyCode::F11 => {
                 if let Some(Screen { window, .. }) = &self.screen {
@@ -111,12 +128,24 @@ impl App {
         let now = Instant::now();
         let frame_time = (now - self.last_frame).as_secs_f64();
         self.last_frame = now;
-        let frame = self.game.advance(frame_time, self.input);
-        if let Some(screen) = &mut self.screen
-            && let Err(e) = screen.renderer.draw(&self.game.level.bsp, &frame)
-        {
-            self.fail(event_loop, e.into());
+        if let Err(e) = self.try_draw(frame_time) {
+            self.fail(event_loop, e);
         }
+    }
+
+    fn try_draw(&mut self, frame_time: f64) -> Result<(), Box<dyn Error>> {
+        let frame = self.game.advance(frame_time, self.input)?;
+        let level_changed = self.game.take_level_change();
+        let Some(screen) = &mut self.screen else {
+            return Ok(());
+        };
+        let server = self.game.server();
+        if level_changed {
+            self.game.library().show(server, &mut screen.renderer)?;
+            // Loading does not count as play time.
+            self.last_frame = Instant::now();
+        }
+        Ok(screen.renderer.draw(server.map(), &frame)?)
     }
 }
 
@@ -128,6 +157,7 @@ impl ApplicationHandler for App {
         match self.open(event_loop) {
             Ok(screen) => {
                 self.screen = Some(screen);
+                self.game.take_level_change();
                 self.last_frame = Instant::now();
             }
             Err(e) => self.fail(event_loop, e),
@@ -148,10 +178,28 @@ impl ApplicationHandler for App {
                 self.capture_mouse(focused);
             }
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state,
                 button: MouseButton::Left,
                 ..
-            } if !self.captured => self.capture_mouse(true),
+            } => {
+                // The first click only takes hold of the mouse.
+                if self.captured {
+                    self.input.attack = state == ElementState::Pressed;
+                } else {
+                    self.capture_mouse(true);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.captured => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                    MouseScrollDelta::PixelDelta(by) => by.y,
+                };
+                if lines != 0.0 {
+                    let up = lines > 0.0;
+                    let impulse = if up { NEXT_WEAPON } else { PREVIOUS_WEAPON };
+                    self.game.select(impulse);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     self.press(event_loop, key, event.state.is_pressed(), event.repeat);

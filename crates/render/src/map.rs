@@ -1,14 +1,17 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
+
 use bytemuck::{Pod, Zeroable};
 use formats::Palette;
 use formats::bsp::{Bsp, Face};
 use formats::entities::Entity;
-use pmove::Vec3;
 use wgpu::util::DeviceExt;
 
 use crate::gpu::{Gpu, depth_test, multisample};
+use crate::instance::Instance;
 use crate::lightmap::LightAtlas;
 use crate::textures::Image;
-use crate::{Error, Frame, Uniforms};
+use crate::{Camera, Error, Uniforms};
 
 const NO_STYLE: u8 = 255;
 /// Texture animation runs at five frames per second.
@@ -29,12 +32,14 @@ struct Vertex {
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Float32, 4 => Float32, 5 => Uint8x4
 ];
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
     Wall,
     Sky,
-    /// Last, because it blends with what is behind.
+    /// Has to come last, because it blends with what is behind.
     Liquid,
 }
 
@@ -53,6 +58,7 @@ impl Kind {
 pub(crate) struct Pipelines {
     frame_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
+    layout: wgpu::PipelineLayout,
     wall: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     liquid: wgpu::RenderPipeline,
@@ -92,7 +98,12 @@ impl Pipelines {
             entries: &[entry(0, fragment, image), entry(1, fragment, image)],
         });
 
-        let module = device.create_shader_module(wgpu::include_wgsl!("map.wgsl"));
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("map"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("common.wgsl"), include_str!("map.wgsl")).into(),
+            ),
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("map"),
             bind_group_layouts: &[Some(&frame_layout), Some(&texture_layout)],
@@ -106,11 +117,18 @@ impl Pipelines {
                     module: &module,
                     entry_point: Some("vertex"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &VERTEX_ATTRIBUTES,
-                    })],
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: size_of::<Vertex>() as u64,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &VERTEX_ATTRIBUTES,
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: size_of::<Instance>() as u64,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &INSTANCE_ATTRIBUTES,
+                        }),
+                    ],
                 },
                 primitive: wgpu::PrimitiveState {
                     front_face: wgpu::FrontFace::Cw,
@@ -142,7 +160,33 @@ impl Pipelines {
             liquid,
             frame_layout,
             texture_layout,
+            layout,
         }
+    }
+
+    pub fn layout(&self) -> &wgpu::PipelineLayout {
+        &self.layout
+    }
+
+    pub fn of(&self, kind: Kind) -> &wgpu::RenderPipeline {
+        match kind {
+            Kind::Wall => &self.wall,
+            Kind::Sky => &self.sky,
+            Kind::Liquid => &self.liquid,
+        }
+    }
+
+    /// Both images are the same for everything but the sky.
+    pub fn texture_group(&self, gpu: &Gpu, views: [&wgpu::TextureView; 2]) -> wgpu::BindGroup {
+        let entries = [0, 1].map(|i| wgpu::BindGroupEntry {
+            binding: i as u32,
+            resource: wgpu::BindingResource::TextureView(views[i]),
+        });
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("texture"),
+            layout: &self.texture_layout,
+            entries: &entries,
+        })
     }
 }
 
@@ -180,27 +224,30 @@ impl Fog {
     }
 }
 
-/// Faces drawn with one texture.
-struct Batch {
+/// Triangles drawn with one texture.
+struct Surface {
     kind: Kind,
     texture: usize,
-    /// Triangles of faces that are always drawn.
-    fixed: Vec<u32>,
-    /// Part of the index buffer to draw at the moment.
-    indices: std::ops::Range<u32>,
+    /// Part of the index buffer.
+    indices: Range<u32>,
 }
 
+/// A map or an item made like a map, with all its parts.
 pub(crate) struct MapMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+    /// Where the indices of the visible part of the world begin.
+    world_start: u32,
     uniforms: wgpu::Buffer,
     frame_group: wgpu::BindGroup,
     texture_groups: Vec<wgpu::BindGroup>,
-    /// Frames of each texture's animation, or just the texture itself.
-    animations: Vec<Vec<usize>>,
-    batches: Vec<Batch>,
-    /// Batch and first vertex per world face.
-    faces: Vec<Option<(usize, u32)>>,
+    /// Frames of each texture's animation, or just the texture itself. The
+    /// second set is for the other state of buttons.
+    animations: Vec<[Vec<usize>; 2]>,
+    /// Per part of the map. Those of the world change with the camera.
+    surfaces: Vec<Vec<Surface>>,
+    /// First vertex per face, unless the face is invisible.
+    faces: Vec<Option<u32>>,
     leaf: Option<usize>,
     fog: Fog,
 }
@@ -211,45 +258,36 @@ impl MapMesh {
         pipelines: &Pipelines,
         bsp: &Bsp,
         palette: &Palette,
-        models: &[(usize, Vec3)],
     ) -> Result<Self, Error> {
         let world = bsp.entities.first().cloned().unwrap_or_default();
         let atlas = LightAtlas::new(bsp)?;
-
-        let mut builder = MeshBuilder {
-            bsp,
-            atlas: &atlas,
-            world: &world,
-            vertices: Vec::new(),
-            batches: Vec::new(),
-            batch_of_texture: vec![None; bsp.textures.len()],
-        };
-        let mut faces = vec![None; bsp.faces.len()];
-        for i in bsp.models[0].faces.clone() {
-            faces[i] = builder.add(i, Vec3::ZERO);
-        }
-        for &(model, origin) in models {
-            for i in bsp.models[model].faces.clone() {
-                if let Some((batch, first)) = builder.add(i, origin) {
-                    let triangles = fan(first, bsp.faces[i].vertices.len());
-                    builder.batches[batch].fixed.extend(triangles);
-                }
-            }
-        }
-        let MeshBuilder {
-            vertices, batches, ..
-        } = builder;
+        let mut vertices = Vec::new();
+        let faces: Vec<Option<u32>> = (0..bsp.faces.len())
+            .map(|i| add_face(bsp, &atlas, &world, i, &mut vertices))
+            .collect();
         if vertices.is_empty() {
             return Err(Error::new("the map has nothing to draw"));
         }
 
-        let device = &gpu.device;
-        let max_indices: usize = batches.iter().map(|b| b.fixed.len()).sum::<usize>()
-            + bsp.models[0]
-                .faces
-                .clone()
-                .map(|i| 3 * bsp.faces[i].vertices.len().saturating_sub(2))
+        let mut fixed_indices = Vec::new();
+        let surfaces = bsp
+            .models
+            .iter()
+            .enumerate()
+            .map(|(i, model)| match i {
+                0 => Vec::new(),
+                _ => surfaces(bsp, &faces, model.faces.clone(), &mut fixed_indices),
+            })
+            .collect();
+        let world_start = fixed_indices.len() as u32;
+        let world_faces = bsp.models[0].faces.clone();
+        let max_indices = fixed_indices.len()
+            + bsp.faces[world_faces]
+                .iter()
+                .map(|face| 3 * face.vertices.len().saturating_sub(2))
                 .sum::<usize>();
+
+        let device = &gpu.device;
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("map vertices"),
             contents: bytemuck::cast_slice(&vertices),
@@ -261,6 +299,8 @@ impl MapMesh {
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        gpu.queue
+            .write_buffer(&indices, 0, bytemuck::cast_slice(&fixed_indices));
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: size_of::<Uniforms>() as u64,
@@ -328,26 +368,19 @@ impl MapMesh {
                         [view.clone(), view]
                     }
                 };
-                let entries = [0, 1].map(|i| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource: wgpu::BindingResource::TextureView(&views[i]),
-                });
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("texture"),
-                    layout: &pipelines.texture_layout,
-                    entries: &entries,
-                })
+                pipelines.texture_group(gpu, [&views[0], &views[1]])
             })
             .collect();
 
         Ok(Self {
             vertices,
             indices,
+            world_start,
             uniforms,
             frame_group,
             texture_groups,
             animations: animations(bsp),
-            batches,
+            surfaces,
             faces,
             leaf: None,
             fog: Fog::new(&world),
@@ -358,20 +391,18 @@ impl MapMesh {
         &self.fog
     }
 
-    pub fn prepare(&mut self, queue: &wgpu::Queue, bsp: &Bsp, frame: &Frame, uniforms: &Uniforms) {
+    pub fn set_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(uniforms));
+    }
 
+    /// Selects the part of the world that can be seen.
+    pub fn prepare(&mut self, queue: &wgpu::Queue, bsp: &Bsp, camera: &Camera) {
         // The visible set only changes when the camera enters another leaf.
-        let leaf = bsp.leaf_at(frame.camera.position.0);
+        let leaf = bsp.leaf_at(camera.position.0);
         if self.leaf == Some(leaf) {
             return;
         }
         self.leaf = Some(leaf);
-        let indices = self.visible_triangles(bsp, leaf);
-        queue.write_buffer(&self.indices, 0, bytemuck::cast_slice(&indices));
-    }
-
-    fn visible_triangles(&mut self, bsp: &Bsp, leaf: usize) -> Vec<u32> {
         let mut visible = vec![false; self.faces.len()];
         match bsp.visible_leafs(leaf) {
             Some(leafs) => {
@@ -383,45 +414,90 @@ impl MapMesh {
             }
             None => visible.fill(true),
         }
-
-        let mut per_batch: Vec<Vec<u32>> = self.batches.iter().map(|b| b.fixed.clone()).collect();
-        for (i, placed) in self.faces.iter().enumerate() {
-            if let Some((batch, first)) = *placed
-                && visible[i]
-            {
-                per_batch[batch].extend(fan(first, bsp.faces[i].vertices.len()));
-            }
-        }
-        let mut indices = Vec::new();
-        for (batch, triangles) in self.batches.iter_mut().zip(per_batch) {
-            let start = indices.len() as u32;
-            indices.extend(triangles);
-            batch.indices = start..indices.len() as u32;
-        }
-        indices
+        let world = bsp.models[0].faces.clone();
+        self.set_world(queue, bsp, world.filter(|&face| visible[face]));
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, pipelines: &Pipelines, time: f64) {
+    /// Selects everything, for items made like maps.
+    pub fn show_all(&mut self, queue: &wgpu::Queue, bsp: &Bsp) {
+        self.set_world(queue, bsp, bsp.models[0].faces.clone());
+    }
+
+    fn set_world(&mut self, queue: &wgpu::Queue, bsp: &Bsp, faces: impl Iterator<Item = usize>) {
+        let mut indices = Vec::new();
+        let mut world = surfaces(bsp, &self.faces, faces, &mut indices);
+        for surface in &mut world {
+            surface.indices.start += self.world_start;
+            surface.indices.end += self.world_start;
+        }
+        self.surfaces[0] = world;
+        let offset = 4 * u64::from(self.world_start);
+        queue.write_buffer(&self.indices, offset, bytemuck::cast_slice(&indices));
+    }
+
+    /// Prepares drawing any number of parts.
+    pub fn bind(&self, pass: &mut wgpu::RenderPass) {
         pass.set_bind_group(0, &self.frame_group, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+    }
+
+    /// Draws the surfaces of one kind. `pressed` shows the other state of
+    /// buttons.
+    pub fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        model: usize,
+        kind: Kind,
+        instance: u32,
+        pressed: bool,
+        time: f64,
+    ) {
         let step = (time * ANIMATION_RATE) as usize;
-        for (kind, pipeline) in [
-            (Kind::Wall, &pipelines.wall),
-            (Kind::Sky, &pipelines.sky),
-            (Kind::Liquid, &pipelines.liquid),
-        ] {
-            pass.set_pipeline(pipeline);
-            for batch in &self.batches {
-                if batch.kind == kind && !batch.indices.is_empty() {
-                    let frames = &self.animations[batch.texture];
-                    let texture = frames[step % frames.len()];
-                    pass.set_bind_group(1, &self.texture_groups[texture], &[]);
-                    pass.draw_indexed(batch.indices.clone(), 0, 0..1);
-                }
+        for surface in &self.surfaces[model] {
+            if surface.kind == kind {
+                let frames = &self.animations[surface.texture][pressed as usize];
+                let texture = frames[step % frames.len()];
+                pass.set_bind_group(1, &self.texture_groups[texture], &[]);
+                pass.draw_indexed(surface.indices.clone(), 0, instance..instance + 1);
             }
         }
     }
+}
+
+/// Groups faces by texture and appends their triangles to the indices.
+fn surfaces(
+    bsp: &Bsp,
+    first_vertices: &[Option<u32>],
+    faces: impl Iterator<Item = usize>,
+    indices: &mut Vec<u32>,
+) -> Vec<Surface> {
+    let mut by_texture: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+    for i in faces {
+        if let Some(first) = first_vertices[i] {
+            let face = &bsp.faces[i];
+            let triangles = by_texture.entry(face.texture).or_default();
+            triangles.extend(fan(first, face.vertices.len()));
+        }
+    }
+    by_texture
+        .into_iter()
+        .map(|(texture, triangles)| {
+            let start = indices.len() as u32;
+            indices.extend(triangles);
+            Surface {
+                kind: Kind::of(texture_name(bsp, texture)),
+                texture,
+                indices: start..indices.len() as u32,
+            }
+        })
+        .collect()
+}
+
+fn texture_name(bsp: &Bsp, texture: usize) -> &str {
+    bsp.textures[texture]
+        .as_ref()
+        .map_or("", |t| t.name.as_str())
 }
 
 /// Triangles of a convex outline.
@@ -429,73 +505,47 @@ fn fan(first: u32, len: usize) -> impl Iterator<Item = u32> {
     (2..len as u32).flat_map(move |i| [first, first + i - 1, first + i])
 }
 
-struct MeshBuilder<'a> {
-    bsp: &'a Bsp,
-    atlas: &'a LightAtlas,
-    world: &'a Entity,
-    vertices: Vec<Vertex>,
-    batches: Vec<Batch>,
-    batch_of_texture: Vec<Option<usize>>,
-}
-
-impl MeshBuilder<'_> {
-    /// Returns the batch and first vertex, or `None` for invisible faces.
-    fn add(&mut self, index: usize, origin: Vec3) -> Option<(usize, u32)> {
-        let face = &self.bsp.faces[index];
-        let name = self.bsp.textures[face.texture]
-            .as_ref()
-            .map_or("", |t| t.name.as_str());
-        if ["clip", "skip", "hint", "trigger"].contains(&name) {
-            return None;
-        }
-        let kind = Kind::of(name);
-        let alpha = match kind {
-            Kind::Liquid => liquid_alpha(self.world, name),
-            _ => 1.0,
+/// Returns the first vertex, or `None` for invisible faces.
+fn add_face(
+    bsp: &Bsp,
+    atlas: &LightAtlas,
+    world: &Entity,
+    index: usize,
+    vertices: &mut Vec<Vertex>,
+) -> Option<u32> {
+    let face = &bsp.faces[index];
+    let name = texture_name(bsp, face.texture);
+    if ["clip", "skip", "hint", "trigger"].contains(&name) {
+        return None;
+    }
+    let alpha = match Kind::of(name) {
+        Kind::Liquid => liquid_alpha(world, name),
+        _ => 1.0,
+    };
+    let unlit = if bsp.lighting.is_empty() { 1.0 } else { 0.0 };
+    let position = atlas.positions[index];
+    let first = vertices.len() as u32;
+    vertices.extend(face.vertices.iter().map(|&v| {
+        let texel = texel(face, v);
+        let mut vertex = Vertex {
+            position: v,
+            texel,
+            light: [0.0; 2],
+            light_step: unlit,
+            alpha,
+            styles: [NO_STYLE; 4],
         };
-
-        let batch = *self.batch_of_texture[face.texture].get_or_insert_with(|| {
-            self.batches.push(Batch {
-                kind,
-                texture: face.texture,
-                fixed: Vec::new(),
-                indices: 0..0,
+        if let (Some(corner), Some(light)) = (position, &face.light) {
+            vertex.light = [0, 1].map(|i| {
+                // Half a sample in, because samples sit at texel centers.
+                corner[i] as f32 + (texel[i] - light.origin[i] as f32) / 16.0 + 0.5
             });
-            self.batches.len() - 1
-        });
-        let first = self.vertices.len() as u32;
-        let unlit = self.unlit_brightness();
-        let position = self.atlas.positions[index];
-        self.vertices.extend(face.vertices.iter().map(|&v| {
-            let texel = texel(face, v);
-            let mut vertex = Vertex {
-                position: (Vec3(v) + origin).0,
-                texel,
-                light: [0.0; 2],
-                light_step: unlit,
-                alpha,
-                styles: [NO_STYLE; 4],
-            };
-            if let (Some(corner), Some(light)) = (position, &face.light) {
-                vertex.light = [0, 1].map(|i| {
-                    // Half a sample in, because samples sit at texel centers.
-                    corner[i] as f32 + (texel[i] - light.origin[i] as f32) / 16.0 + 0.5
-                });
-                vertex.light_step = light.size[0] as f32;
-                vertex.styles = light.styles;
-            }
-            vertex
-        }));
-        Some((batch, first))
-    }
-
-    fn unlit_brightness(&self) -> f32 {
-        if self.bsp.lighting.is_empty() {
-            1.0
-        } else {
-            0.0
+            vertex.light_step = light.size[0] as f32;
+            vertex.styles = light.styles;
         }
-    }
+        vertex
+    }));
+    Some(first)
 }
 
 fn texel(face: &Face, v: [f32; 3]) -> [f32; 2] {
@@ -519,27 +569,32 @@ fn liquid_alpha(world: &Entity, texture: &str) -> f32 {
         .map_or(1.0, |alpha| alpha.clamp(0.0, 1.0))
 }
 
-/// Textures named `+0name`, `+1name` and so on play in a loop.
-fn animations(bsp: &Bsp) -> Vec<Vec<usize>> {
-    let name = |i: usize| bsp.textures[i].as_ref().map_or("", |t| t.name.as_str());
+/// Textures named `+0name`, `+1name` and so on play in a loop. Those from
+/// `+aname` on show a button that has been pressed.
+fn animations(bsp: &Bsp) -> Vec<[Vec<usize>; 2]> {
+    let split = |i: usize| {
+        let mut chars = texture_name(bsp, i).strip_prefix('+')?.chars();
+        let frame = chars.next()?;
+        Some((frame, chars.as_str()))
+    };
     (0..bsp.textures.len())
         .map(|i| {
-            let split = |name: &str| {
-                let mut chars = name.strip_prefix('+')?.chars();
-                let frame = chars.next()?;
-                Some((frame, chars.as_str().to_owned()))
+            let Some((frame, base)) = split(i) else {
+                return [vec![i], vec![i]];
             };
-            let Some((frame, base)) = split(name(i)) else {
-                return vec![i];
+            let frames = |digits: bool| {
+                let mut frames: Vec<(char, usize)> = (0..bsp.textures.len())
+                    .filter_map(|j| Some((split(j)?, j)))
+                    .filter(|((f, b), _)| *b == base && f.is_ascii_digit() == digits)
+                    .map(|((f, _), j)| (f, j))
+                    .collect();
+                frames.sort_unstable();
+                frames.into_iter().map(|(_, j)| j).collect::<Vec<_>>()
             };
-            // Frames a to j are the second state of buttons.
-            let mut frames: Vec<(char, usize)> = (0..bsp.textures.len())
-                .filter_map(|j| Some((split(name(j))?, j)))
-                .filter(|((f, b), _)| *b == base && f.is_ascii_digit() == frame.is_ascii_digit())
-                .map(|((f, _), j)| (f, j))
-                .collect();
-            frames.sort_unstable();
-            frames.into_iter().map(|(_, j)| j).collect()
+            let own = frames(frame.is_ascii_digit());
+            let other = frames(!frame.is_ascii_digit());
+            let other = if other.is_empty() { own.clone() } else { other };
+            [own, other]
         })
         .collect()
 }
