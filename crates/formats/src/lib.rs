@@ -8,6 +8,7 @@
 pub mod bsp;
 pub mod entities;
 mod error;
+pub mod mdl;
 mod pak;
 mod palette;
 mod reader;
@@ -15,6 +16,7 @@ mod wad;
 
 pub use bsp::Bsp;
 pub use error::{Error, Result};
+pub use mdl::Mdl;
 pub use pak::GameFiles;
 pub use palette::Palette;
 pub use wad::wad_lump;
