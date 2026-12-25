@@ -16,7 +16,7 @@ use crate::settings::{ACTIONS, Button, Settings};
 pub const NUM_SLOTS: usize = 12;
 const NUM_HELP_PAGES: usize = 6;
 const NUM_COLORS: u8 = 14;
-const MAX_ADDRESS: usize = 100;
+const MAX_ADDRESS: usize = 120;
 const MAX_NAME: usize = 15;
 
 const WIDTH: f32 = 320.0;

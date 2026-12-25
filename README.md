@@ -64,8 +64,8 @@ games are kept in `~/Library/Application Support/arquake`.
 ## Play together
 
 One player hosts, in the menu under Multiplayer or with `--host`, and presses I
-to copy an invitation. The others open the link or paste it in the menu under
-Multiplayer. Nobody needs an account or has to change the router. Everybody
+to copy an invitation. The others open the link and click on the button there, or
+paste it in the menu under Multiplayer. Nobody needs an account or has to change the router. Everybody
 needs the same map files.
 
 ```sh

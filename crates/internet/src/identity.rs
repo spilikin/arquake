@@ -5,6 +5,10 @@ use iroh::{EndpointId, SecretKey};
 
 pub(crate) type Pass = [u8; 16];
 
+/// The page in `docs/`. Most programs only make web links clickable. What follows
+/// the `#` stays in the browser.
+const PAGE: &str = "https://spilikin.github.io/arquake/#";
+/// What the page opens.
 const SCHEME: &str = "arquake://join/";
 const KEY: usize = 32;
 const INVITATION: usize = KEY + size_of::<Pass>();
@@ -60,7 +64,7 @@ impl Identity {
     }
 }
 
-/// Lets others join. Written as a link that opens the game.
+/// Lets others join. Written as a link to a page that opens the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Invitation {
     pub(crate) host: EndpointId,
@@ -74,7 +78,8 @@ impl Invitation {
 
     /// Finds an invitation in a text, such as a message that was copied whole.
     pub fn find(text: &str) -> Option<Self> {
-        let code = text.split_once(SCHEME)?.1;
+        let mut starts = [PAGE, SCHEME].into_iter();
+        let code = starts.find_map(|start| Some(text.split_once(start)?.1))?;
         let is_code = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
         let end = code.find(|c| !is_code(c)).unwrap_or(code.len());
         let bytes = BASE64URL_NOPAD.decode(&code.as_bytes()[..end]).ok()?;
@@ -90,7 +95,7 @@ impl Invitation {
 impl fmt::Display for Invitation {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let bytes = [&self.host.as_bytes()[..], &self.pass].concat();
-        write!(f, "{SCHEME}{}", BASE64URL_NOPAD.encode(&bytes))
+        write!(f, "{PAGE}{}", BASE64URL_NOPAD.encode(&bytes))
     }
 }
 
@@ -103,7 +108,9 @@ mod tests {
         let mut identity = Identity::generate();
         let invitation = identity.invitation();
         let link = invitation.to_string();
-        assert_eq!(link.len(), SCHEME.len() + 64);
+        assert_eq!(link.len(), PAGE.len() + 64);
+        let opened = link.replace(PAGE, SCHEME);
+        assert_eq!(Invitation::find(&opened), Some(invitation));
         let message = format!("Komm, wir spielen: {link}.\nBis gleich!");
         assert_eq!(Invitation::find(&message), Some(invitation));
         let shorter = &link[..link.len() - 1];

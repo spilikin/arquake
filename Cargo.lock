@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "arquake"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "arboard",
  "formats",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "formats"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "pmove",
 ]
@@ -1900,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "internet"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "data-encoding",
  "iroh",
@@ -3517,11 +3517,11 @@ dependencies = [
 
 [[package]]
 name = "pmove"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 
 [[package]]
 name = "pmove-reference"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "cc",
  "formats",
@@ -3698,11 +3698,11 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "progs"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 
 [[package]]
 name = "protocol"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "pmove",
 ]
@@ -3873,7 +3873,7 @@ dependencies = [
 
 [[package]]
 name = "render"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "bytemuck",
  "formats",
@@ -4297,7 +4297,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "formats",
  "pmove",
@@ -4486,7 +4486,7 @@ dependencies = [
 
 [[package]]
 name = "sound"
-version = "0.2.0-beta.1"
+version = "0.2.0-beta.2"
 dependencies = [
  "cpal",
  "formats",
