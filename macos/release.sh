@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 macos/bundle.sh
 app=target/macos/arquake.app
-version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 archive=target/macos/arquake-$version.zip
 
 ditto -c -k --keepParent "$app" "$archive"

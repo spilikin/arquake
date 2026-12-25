@@ -16,7 +16,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/$target/release/arquake" "$app/Contents/MacOS/"
 cp macos/arquake.icns LICENSE "$app/Contents/Resources/"
-sed -e "s/VERSION/$version/" -e "s/MINIMUM_SYSTEM/$MACOSX_DEPLOYMENT_TARGET/" \
+# macOS only understands numbers, without "-beta.1".
+sed -e "s/VERSION/${version%%-*}/" -e "s/MINIMUM_SYSTEM/$MACOSX_DEPLOYMENT_TARGET/" \
     macos/Info.plist > "$app/Contents/Info.plist"
 
 if [ -n "${SIGN_IDENTITY:-}" ]; then
