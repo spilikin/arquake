@@ -1,0 +1,12 @@
+[package]
+name = "server"
+description = "Runs the game: QuakeC, physics and players"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+formats.workspace = true
+pmove.workspace = true
+progs.workspace = true

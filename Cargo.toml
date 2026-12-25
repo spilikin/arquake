@@ -12,7 +12,9 @@ publish = false
 [workspace.dependencies]
 formats = { path = "crates/formats" }
 pmove = { path = "crates/pmove" }
+progs = { path = "crates/progs" }
 render = { path = "crates/render" }
+server = { path = "crates/server" }
 
 # Unoptimized float code is too slow to play or to run the differential test.
 [profile.dev]
