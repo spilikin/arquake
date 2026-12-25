@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds target/macos/arquake.app and signs it with the certificate in
+# Builds target/macos/ARQuake.app and signs it with the certificate in
 # $SIGN_IDENTITY, or only for this computer if there is none.
 set -eu
 cd "$(dirname "$0")/.."
@@ -11,7 +11,7 @@ export RUSTFLAGS="--remap-path-prefix=$PWD=arquake --remap-path-prefix=$HOME=hom
 cargo build --release --locked -p arquake --target "$target"
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-app=target/macos/arquake.app
+app=target/macos/ARQuake.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "target/$target/release/arquake" "$app/Contents/MacOS/"

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 : "${SIGN_IDENTITY:?}" "${NOTARY_PROFILE:?}"
 
 macos/bundle.sh
-app=target/macos/arquake.app
+app=target/macos/ARQuake.app
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 archive=target/macos/arquake-$version.zip
 
@@ -19,3 +19,6 @@ spctl --assess --type execute --verbose "$app"
 rm "$archive"
 ditto -c -k --keepParent "$app" "$archive"
 shasum -a 256 "$archive"
+# The button on the page in docs/ always loads the file of this name from the
+# latest release, so every release needs both.
+cp "$archive" target/macos/ARQuake.zip

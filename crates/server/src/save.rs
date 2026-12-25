@@ -50,7 +50,7 @@ impl SavedGame {
     pub fn from_file(data: &[u8]) -> Result<Self> {
         let mut start = data;
         if u32::get(&mut start) != Ok(VERSION) {
-            return Err(Error::new("saved by another version of arquake"));
+            return Err(Error::new("saved by another version of ARQuake"));
         }
         Self::from_bytes(data).map_err(|_| Error::new("the saved game is damaged"))
     }

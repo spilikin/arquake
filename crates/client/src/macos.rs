@@ -111,7 +111,7 @@ pub fn needs_dialogs() -> bool {
 pub fn show_error(message: &str) {
     const SCRIPT: &str = "on run argv
         activate
-        display alert \"arquake\" message (item 1 of argv) as critical
+        display alert \"ARQuake\" message (item 1 of argv) as critical
     end run";
     if let Err(e) = run_script(SCRIPT, &[message]) {
         eprintln!("cannot show a dialog: {e}");

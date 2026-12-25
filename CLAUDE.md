@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-arquake is a modern port of the Quake engine to Rust. It is optimized for Apple Silicon and targets macOS first. Player movement must reproduce the original QuakeWorld physics, including air steering.
+ARQuake (Arcus Quake) is a modern port of the Quake engine to Rust. The command, the links and the directories are written `arquake`. It is optimized for Apple Silicon and targets macOS first. Player movement must reproduce the original QuakeWorld physics, including air steering.
 
 **Status:** single player, coop and deathmatch run on the original QuakeC code, with sound, effects, menus, saved games and play over the local network and the internet.
 
@@ -19,7 +19,7 @@ cargo test --workspace                           # about 15 s, skips tests that 
 cargo test --workspace -- --include-ignored      # also the tests on real maps
 cargo test -p pmove steps_up                     # a single test, by name
 cargo run --release -- --map e1m3 --benchmark    # drawing times at 3456x2234
-macos/bundle.sh                                  # target/macos/arquake.app; macos/release.sh for the signed archive
+macos/bundle.sh                                  # target/macos/ARQuake.app; macos/release.sh for the signed archive
 cargo clippy --workspace --all-targets
 cargo fmt
 ```

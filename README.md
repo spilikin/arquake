@@ -1,7 +1,6 @@
-# arquake
+# ARQuake: Arcus Quake
 
-A modern port of the Quake engine to Rust. macOS and Apple Silicon first.
-The name stands for Arcus Quake.
+A modern port of the Quake engine in Rust. macOS and Apple Silicon first.
 
 Player movement is the original QuakeWorld physics, air steering and bunny
 hopping included. It is tested to match the original C code bit for bit.
@@ -12,16 +11,35 @@ can join over the internet with an invitation link.
 
 ## Install
 
-On a Mac with Apple Silicon and macOS 14.2 or later:
+You need a Mac with Apple Silicon and macOS 14.2 or later, and the data files of
+a Quake copy you own.
+
+With [Homebrew](https://brew.sh):
 
 ```sh
 brew install --cask spilikin/tap/arquake
 ```
 
-You also need the data files of a Quake copy you own. The app asks for their
-folder when you open it for the first time.
+Without it, download the zip file of the
+[latest release](https://github.com/spilikin/arquake/releases/latest), unpack it
+and move the app to Applications. It is signed and notarized.
 
-## Build and run
+When you open it for the first time, it asks for the folder of your Quake copy.
+That is the one that contains `id1` with the file `pak0.pak`. The original and
+the 2021 rerelease both work. The files are not copied, so leave the folder
+where it is.
+
+To update or remove it:
+
+```sh
+brew upgrade --cask arquake
+brew uninstall --cask arquake          # keeps settings and saved games
+brew uninstall --cask --zap arquake    # removes them, too
+```
+
+Homebrew also installs the command `arquake`, which takes the options below.
+
+## Build from source
 
 You need Rust. Put the pak files here:
 

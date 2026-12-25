@@ -313,7 +313,7 @@ impl Host {
                 let is_taken = |ent: &Ent| self.peers.iter().any(|p| p.ent == *ent);
                 let free = places.into_iter().find(|ent| !is_taken(ent));
                 let reason = match free {
-                    _ if version != VERSION => "you need the same version of arquake",
+                    _ if version != VERSION => "you need the same version of ARQuake",
                     None => "the game is full",
                     Some(ent) => {
                         let info = self.with_unique_name(info.cleaned(), i);

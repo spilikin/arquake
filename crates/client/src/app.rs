@@ -66,7 +66,7 @@ fn fullscreen(on: bool) -> Option<Fullscreen> {
 impl App {
     fn open(&self, event_loop: &ActiveEventLoop) -> Result<Screen, Box<dyn Error>> {
         let attributes = Window::default_attributes()
-            .with_title("arquake")
+            .with_title("ARQuake")
             .with_inner_size(LogicalSize::new(1280, 800))
             .with_fullscreen(fullscreen(self.client.settings.fullscreen));
         let window = Arc::new(event_loop.create_window(attributes)?);
