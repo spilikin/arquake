@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use pmove::{BUTTON_ATTACK, BUTTON_JUMP, UserCmd, Vec3};
 use server::{Progs, Settings};
-use support::{Data, NORMAL};
+use support::{DEATHMATCH, Data, NORMAL, me, run};
 
 const COMMANDS: u32 = 1500;
 
@@ -36,11 +36,11 @@ fn play(data: &Data, settings: &Settings) {
                 },
                 ..Default::default()
             };
-            if let Err(e) = server.run_command(&cmd) {
+            if let Err(e) = run(&mut server, &cmd) {
                 failures.push(format!("{map}, command {i}: {e}"));
                 break;
             }
-            let origin = server.player().origin;
+            let origin = me(&server).origin;
             assert!(origin.0.iter().all(|v| v.is_finite()), "{map}: {origin:?}");
             if server.exit().is_some() {
                 break;
@@ -73,9 +73,5 @@ fn quakeworld_program() {
     };
     let mut data = Data::original();
     data.progs = Rc::new(Progs::parse(&program).unwrap());
-    let settings = Settings {
-        deathmatch: true,
-        ..NORMAL
-    };
-    play(&data, &settings);
+    play(&data, &DEATHMATCH);
 }

@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 formats = { path = "crates/formats" }
 pmove = { path = "crates/pmove" }
+protocol = { path = "crates/protocol" }
 progs = { path = "crates/progs" }
 render = { path = "crates/render" }
 server = { path = "crates/server" }

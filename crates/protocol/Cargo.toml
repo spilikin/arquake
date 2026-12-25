@@ -1,0 +1,10 @@
+[package]
+name = "protocol"
+description = "What the client and the server of arquake say to each other"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pmove.workspace = true

@@ -10,3 +10,4 @@ publish.workspace = true
 formats.workspace = true
 pmove.workspace = true
 progs.workspace = true
+protocol.workspace = true

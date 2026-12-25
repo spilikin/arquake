@@ -7,7 +7,7 @@ use pmove::{Contents, Vec3};
 
 use crate::entity::{flag, movetype, solid};
 use crate::world::{Clip, Hit};
-use crate::{Dialect, Ent, PLAYER, Result, Server, WORLD};
+use crate::{Dialect, Ent, Result, Server, WORLD};
 
 const MAX_VELOCITY: f32 = 2000.0;
 const STOP_EPSILON: f32 = 0.1;
@@ -32,27 +32,23 @@ fn clip_velocity(velocity: Vec3, normal: Vec3, bounce: f32) -> Vec3 {
 
 impl Server {
     /// Moves everything by one step. The caller has set the step length.
-    pub(crate) fn run_entities(
-        &mut self,
-        run_player: impl FnOnce(&mut Self) -> Result<()>,
-    ) -> Result<()> {
+    pub(crate) fn run_entities(&mut self) -> Result<()> {
         self.tick += 1;
         self.set_global_num(self.globals.frametime, self.frame_time as f32);
         self.call_with(self.vm.global(self.globals.StartFrame), WORLD, WORLD)?;
 
         let retouch = self.global_num(self.globals.force_retouch);
-        let mut run_player = Some(run_player);
         let mut ent = WORLD;
         while ent < self.entities.len() {
             if !self.is_free(ent) {
                 if retouch != 0.0 {
                     self.link(ent, true)?;
                 }
-                if ent != PLAYER {
+                if self.is_player(ent) {
+                    self.run_commands(ent)?;
+                } else {
                     self.run_entity(ent)?;
                     self.run_new_missile()?;
-                } else if let Some(run) = run_player.take() {
-                    run(self)?;
                 }
             }
             ent += 1;

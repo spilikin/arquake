@@ -5,13 +5,27 @@ use std::rc::Rc;
 
 use formats::{Bsp, GameFiles};
 use pmove::{UserCmd, Vec3};
-use server::{Carried, Progs, Result, Server, Settings, Texts};
+use protocol::checksum;
+use server::{
+    Event, Inventory, LevelSource, Mode, PlayerInfo, PlayerView, Progs, Result, Server, Settings,
+    Texts,
+};
 
 pub const NORMAL: Settings = Settings {
     skill: 1,
-    deathmatch: false,
+    mode: Mode::Single,
+    max_players: 1,
+    frag_limit: 0,
+    time_limit: 0,
     registered: true,
 };
+pub const DEATHMATCH: Settings = Settings {
+    mode: Mode::Deathmatch,
+    ..NORMAL
+};
+
+/// The entity number of whoever plays alone.
+pub const ME: usize = 1;
 
 pub struct Data {
     files: GameFiles,
@@ -61,23 +75,58 @@ impl Data {
         maps
     }
 
+    fn map(&self, map: &str) -> (Rc<Bsp>, u32) {
+        let data = self.files.read(&format!("maps/{map}.bsp")).unwrap();
+        (Rc::new(Bsp::parse(&data, None).unwrap()), checksum(&data))
+    }
+
+    /// Starts a level with one player.
     pub fn start(
         &self,
         map: &str,
         settings: &Settings,
-        carried: Option<&Carried>,
+        inventory: Option<&Inventory>,
     ) -> Result<Server> {
-        let data = self.files.read(&format!("maps/{map}.bsp")).unwrap();
-        let bsp = Rc::new(Bsp::parse(&data, None).unwrap());
-        Server::new(
+        let mut server = Server::new(
             Rc::clone(&self.progs),
-            bsp,
+            self.map(map).0,
             map,
             settings,
             Rc::clone(&self.texts),
-            carried,
-        )
+            0.0,
+        )?;
+        server.add_player(ME, &PlayerInfo::default(), inventory)?;
+        Ok(server)
     }
+}
+
+impl LevelSource for Data {
+    fn load(&mut self, map: &str) -> Result<(Rc<Bsp>, u32)> {
+        Ok(self.map(map))
+    }
+
+    fn program(&self) -> (Rc<Progs>, u32) {
+        (Rc::clone(&self.progs), 0)
+    }
+
+    fn texts(&self) -> Rc<Texts> {
+        Rc::clone(&self.texts)
+    }
+}
+
+/// Runs one command and advances the world by the same time.
+pub fn run(server: &mut Server, cmd: &UserCmd) -> Result<()> {
+    server.queue(ME, *cmd);
+    server.tick(f64::from(cmd.msec) * 0.001)
+}
+
+pub fn me(server: &Server) -> PlayerView {
+    server.player(ME)
+}
+
+pub fn take_events(server: &mut Server) -> Vec<Event> {
+    let events = server.take_output().events;
+    events.into_iter().map(|(_, event)| event).collect()
 }
 
 /// Yaw and pitch from one point to another.
@@ -90,9 +139,9 @@ pub fn look_at(from: Vec3, to: Vec3) -> Vec3 {
 
 /// Flies through walls to a place and lands there.
 pub fn fly_to(server: &mut Server, target: Vec3) {
-    server.toggle_flying();
+    server.toggle_flying(ME);
     for _ in 0..5000 {
-        let origin = server.player().origin;
+        let origin = me(server).origin;
         let distance = (target - origin).length();
         if distance < 1.0 {
             break;
@@ -108,11 +157,11 @@ pub fn fly_to(server: &mut Server, target: Vec3) {
             },
             ..Default::default()
         };
-        server.run_command(&cmd).unwrap();
+        run(server, &cmd).unwrap();
     }
-    let missed = (target - server.player().origin).length();
+    let missed = (target - me(server).origin).length();
     assert!(missed < 4.0, "stopped {missed} units away");
-    server.toggle_flying();
+    server.toggle_flying(ME);
 }
 
 pub fn wait(server: &mut Server, commands: usize) {
@@ -121,7 +170,7 @@ pub fn wait(server: &mut Server, commands: usize) {
         ..Default::default()
     };
     for _ in 0..commands {
-        server.run_command(&cmd).unwrap();
+        run(server, &cmd).unwrap();
     }
 }
 

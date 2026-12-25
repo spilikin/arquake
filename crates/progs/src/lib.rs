@@ -14,7 +14,7 @@ mod vm;
 use std::fmt;
 
 pub use file::{Def, Function, Kind, Progs};
-pub use vm::{Call, Step, Vm};
+pub use vm::{Call, Memory, Step, Vm};
 
 pub type Result<T> = std::result::Result<T, Error>;
 

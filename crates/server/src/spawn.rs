@@ -11,15 +11,16 @@ use formats::entities::Entity;
 use pmove::Vec3;
 use progs::{Kind, Progs, Vm};
 
-use crate::builtins::{Message, leading_number};
+use crate::builtins::leading_number;
+use crate::effects::Message;
 use crate::entity::{movetype, solid};
 use crate::names::{Fields, Globals, self_global};
-use crate::player::{NAME, Player};
 use crate::{
-    Dialect, Ent, Model, NUM_LIGHT_STYLES, PLAYER, Result, Server, Texts, WORLD, monsters::Sight,
+    Dialect, Ent, Mode, Model, NUM_LIGHT_STYLES, Output, Result, Server, Texts, WORLD,
+    monsters::Sight,
 };
 
-/// Steps before the player enters, in which things fall to the floor.
+/// Steps before players enter, in which things fall to the floor.
 const SETTLING_STEPS: usize = 2;
 const SETTLING_TIME: f64 = 0.1;
 
@@ -33,28 +34,62 @@ const NOT_DEATHMATCH: i32 = 2048;
 pub struct Settings {
     /// 0 is easy and 3 is nightmare.
     pub skill: u8,
-    pub deathmatch: bool,
+    pub mode: Mode,
+    pub max_players: usize,
+    /// Points that end a deathmatch, 0 for no limit.
+    pub frag_limit: u32,
+    /// Minutes, 0 for no limit.
+    pub time_limit: u32,
     /// Whether all episodes are installed.
     pub registered: bool,
 }
 
-/// What survives a change of levels.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Carried {
-    spawn_parameters: [f32; 16],
-    server_flags: f32,
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            skill: 1,
+            mode: Mode::Single,
+            max_players: 1,
+            frag_limit: 0,
+            time_limit: 0,
+            registered: true,
+        }
+    }
 }
 
+/// What a player takes from level to level.
+pub type Inventory = [f32; 16];
+
 impl Server {
-    /// Loads a level and puts the player into it. Without `carried`, the player
-    /// starts fresh.
+    /// Loads a level. `server_flags` come from the previous one and tell which
+    /// runes have been found.
     pub fn new(
         progs: Rc<Progs>,
         map: Rc<Bsp>,
         name: &str,
         settings: &Settings,
         texts: Rc<Texts>,
-        carried: Option<&Carried>,
+        server_flags: f32,
+    ) -> Result<Self> {
+        let mut server = Self::empty(progs, map, name, settings, texts)?;
+        server.start_world(name, settings, server_flags)?;
+        server.spawn_entities(settings)?;
+        server.vm.world_is_writable = false;
+        server.frame_time = SETTLING_TIME;
+        for _ in 0..SETTLING_STEPS {
+            server.run_entities()?;
+        }
+        server.is_running = true;
+        Ok(server)
+    }
+
+    /// A level without any entities.
+    pub(crate) fn empty(
+        progs: Rc<Progs>,
+        map: Rc<Bsp>,
+        name: &str,
+        settings: &Settings,
+        texts: Rc<Texts>,
     ) -> Result<Self> {
         let mut models = vec![
             (String::new(), Model::None),
@@ -62,7 +97,7 @@ impl Server {
         ];
         models.extend((1..map.models.len()).map(|i| (format!("*{i}"), Model::Map(i))));
         let dialect = Dialect::of(&progs)?;
-        let mut server = Self {
+        Ok(Self {
             fields: Fields::new(&progs)?,
             globals: Globals::new(&progs)?,
             self_global: self_global(&progs)?,
@@ -73,36 +108,29 @@ impl Server {
             entities: Vec::new(),
             models,
             statics: Vec::new(),
+            sounds: vec![String::new()],
+            ambients: Vec::new(),
             light_styles: vec![String::new(); NUM_LIGHT_STYLES],
             cvars: cvars(settings, dialect),
-            events: Vec::new(),
+            output: Output::default(),
+            is_running: false,
             exit: None,
-            message: Message::None,
+            message: Message::default(),
             time: 1.0,
             frame_time: SETTLING_TIME,
             tick: 0,
             random: 0x2545_f491,
             sight: Sight::default(),
-            player: Player::default(),
-        };
-        server.start_world(name, settings, carried)?;
-        server.spawn_entities(settings)?;
-        server.vm.world_is_writable = false;
-        for _ in 0..SETTLING_STEPS {
-            server.run_entities(|_| Ok(()))?;
-        }
-        server.spawn_player(carried)?;
-        Ok(server)
+            players: (0..settings.max_players.max(1)).map(|_| None).collect(),
+        })
     }
 
-    fn start_world(
-        &mut self,
-        name: &str,
-        settings: &Settings,
-        carried: Option<&Carried>,
-    ) -> Result<()> {
+    fn start_world(&mut self, name: &str, settings: &Settings, server_flags: f32) -> Result<()> {
         self.add_entity();
-        self.add_entity();
+        for _ in 0..self.players.len() {
+            let ent = self.add_entity();
+            self.entities[ent].free = true;
+        }
         let model = self.vm.add_string(self.models[1].0.clone().as_bytes());
         self.vm.set_field(WORLD, self.fields.model, model);
         self.set_num(WORLD, self.fields.modelindex, 1.0);
@@ -111,13 +139,13 @@ impl Server {
 
         let name = self.vm.add_string(name.as_bytes());
         self.vm.set_global(self.globals.mapname, name);
-        let flags = carried.map_or(0.0, |c| c.server_flags);
-        self.set_global_num(self.globals.serverflags, flags);
+        self.set_global_num(self.globals.serverflags, server_flags);
         if let Some(global) = self.globals.deathmatch {
-            self.set_global_num(global, f32::from(settings.deathmatch));
+            let is_deathmatch = settings.mode == Mode::Deathmatch;
+            self.set_global_num(global, f32::from(is_deathmatch));
         }
         if let Some(global) = self.globals.coop {
-            self.set_global_num(global, 0.0);
+            self.set_global_num(global, f32::from(settings.mode == Mode::Coop));
         }
         if self.dialect == Dialect::QuakeWorld {
             // Lets the program read its settings.
@@ -128,7 +156,7 @@ impl Server {
 
     fn spawn_entities(&mut self, settings: &Settings) -> Result<()> {
         let map = Rc::clone(&self.map);
-        let unwanted = match (settings.deathmatch, settings.skill) {
+        let unwanted = match (settings.mode == Mode::Deathmatch, settings.skill) {
             (true, _) => NOT_DEATHMATCH,
             (false, 0) => NOT_EASY,
             (false, 1) => NOT_NORMAL,
@@ -191,46 +219,16 @@ impl Server {
         }
     }
 
-    fn spawn_player(&mut self, carried: Option<&Carried>) -> Result<()> {
-        self.player.spawn_parameters = match carried {
-            Some(carried) => carried.spawn_parameters,
-            None => {
-                self.call_with(self.vm.global(self.globals.SetNewParms), WORLD, WORLD)?;
-                self.read_parameters()
-            }
-        };
-        let name = self.vm.add_string(NAME.as_bytes());
-        self.vm.set_field(PLAYER, self.fields.netname, name);
-        self.set_num(PLAYER, self.fields.colormap, PLAYER as f32);
-        for (i, value) in self.player.spawn_parameters.into_iter().enumerate() {
-            self.set_global_num(self.globals.parm1 + i, value);
-        }
-        self.call_with(self.vm.global(self.globals.ClientConnect), PLAYER, WORLD)?;
-        self.call_with(
-            self.vm.global(self.globals.PutClientInServer),
-            PLAYER,
-            WORLD,
-        )
-    }
-
-    fn read_parameters(&self) -> [f32; 16] {
-        std::array::from_fn(|i| self.global_num(self.globals.parm1 + i))
-    }
-
-    /// The skill for the next level. Players choose it by walking through one
+    /// The skill for the next level. A player chooses it by walking through one
     /// of the halls in the first map.
     pub fn skill(&self) -> u8 {
         let skill = self.cvars.get("skill").and_then(|s| s.trim().parse().ok());
         skill.map_or(1.0, |skill: f32| skill.clamp(0.0, 3.0)) as u8
     }
 
-    /// What the player takes to the next level.
-    pub fn carry_over(&mut self) -> Result<Carried> {
-        self.call_with(self.vm.global(self.globals.SetChangeParms), PLAYER, WORLD)?;
-        Ok(Carried {
-            spawn_parameters: self.read_parameters(),
-            server_flags: self.global_num(self.globals.serverflags),
-        })
+    /// Which runes have been found, for the next level.
+    pub fn server_flags(&self) -> f32 {
+        self.global_num(self.globals.serverflags)
     }
 }
 
@@ -242,7 +240,14 @@ fn cvars(settings: &Settings, dialect: Dialect) -> HashMap<String, String> {
     };
     [
         ("skill", settings.skill.to_string()),
-        ("deathmatch", u8::from(settings.deathmatch).to_string()),
+        (
+            "deathmatch",
+            u8::from(settings.mode == Mode::Deathmatch).to_string(),
+        ),
+        ("coop", u8::from(settings.mode == Mode::Coop).to_string()),
+        ("fraglimit", settings.frag_limit.to_string()),
+        ("timelimit", settings.time_limit.to_string()),
+        ("maxclients", settings.max_players.to_string()),
         ("registered", u8::from(settings.registered).to_string()),
         ("sv_gravity", "800".into()),
         ("sv_aim", aim.into()),

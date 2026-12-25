@@ -8,8 +8,8 @@ use formats::entities::Entity;
 use pmove::{
     BUTTON_ATTACK, BUTTON_JUMP, Contents, MoveVars, PlayerState, Scene, UserCmd, Vec3, player_move,
 };
-use server::{EntityState, Event, Exit, Server, Settings};
-use support::{Data, NORMAL, fly_to, look_at, mover, wait};
+use server::{EntityState, Event, Exit, Server};
+use support::{DEATHMATCH, Data, ME, NORMAL, fly_to, look_at, me, mover, run, take_events, wait};
 
 /// The first map entity of a kind that takes part at normal skill.
 fn entity(server: &Server, wanted: impl Fn(&Entity) -> bool) -> Entity {
@@ -33,8 +33,8 @@ fn bounds(server: &Server, model: usize) -> (Vec3, Vec3) {
 }
 
 fn prints(server: &mut Server) -> String {
-    let events = server.take_events().into_iter();
-    events
+    take_events(server)
+        .into_iter()
         .filter_map(|e| match e {
             Event::Print(text) => Some(text),
             _ => None,
@@ -46,11 +46,7 @@ fn prints(server: &mut Server) -> String {
 #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
 fn doors_open_and_close() {
     // Without monsters, which could hold the door open.
-    let settings = Settings {
-        deathmatch: true,
-        ..NORMAL
-    };
-    let mut server = Data::original().start("e1m1", &settings, None).unwrap();
+    let mut server = Data::original().start("e1m1", &DEATHMATCH, None).unwrap();
     let door = entity(&server, |e| {
         e.class() == "func_door"
             && ["targetname", "spawnflags", "wait"]
@@ -73,7 +69,7 @@ fn doors_open_and_close() {
     let open = mover(&server, door);
     assert!((open - closed).length() > 30.0, "{closed:?} {open:?}");
     fly_to(&mut server, beside + Vec3::new(0.0, 0.0, 2000.0));
-    server.toggle_flying();
+    server.toggle_flying(ME);
     wait(&mut server, 600);
     let end = mover(&server, door);
     assert!((end - closed).length() < 0.01, "{end:?}");
@@ -92,17 +88,17 @@ fn lifts_carry_the_player() {
     let mut on_top = (mins + maxs) * 0.5 + low;
     on_top[2] = maxs[2] + low[2] + 25.0;
     fly_to(&mut server, on_top);
-    let start = server.player().origin[2];
+    let start = me(&server).origin[2];
     let mut highest = low[2];
     for _ in 0..400 {
         wait(&mut server, 1);
         let lift = mover(&server, lift)[2];
         highest = highest.max(lift);
-        let above = server.player().origin[2] - (maxs[2] + lift);
+        let above = me(&server).origin[2] - (maxs[2] + lift);
         assert!((20.0..30.0).contains(&above), "player is {above} above");
     }
     assert!(highest - low[2] > 50.0);
-    assert!(server.player().origin[2] > start);
+    assert!(me(&server).origin[2] > start);
 }
 
 #[test]
@@ -125,10 +121,10 @@ fn shooting_kills_and_uses_ammo() {
             .find(|&p| map.hulls(0).player.trace(target, p).fraction == 1.0);
         let Some(beside) = beside else { continue };
         fly_to(&mut server, beside);
-        let ammo = server.player().ammo;
+        let ammo = me(&server).ammo;
         let mut lowest = ammo;
         for _ in 0..300 {
-            let from = server.player().origin + Vec3::new(0.0, 0.0, 16.0);
+            let from = me(&server).origin + Vec3::new(0.0, 0.0, 16.0);
             let distance = |e: &EntityState| (e.origin - from).length();
             let near = server
                 .entities()
@@ -141,13 +137,13 @@ fn shooting_kills_and_uses_ammo() {
                 buttons: BUTTON_ATTACK,
                 ..Default::default()
             };
-            server.run_command(&cmd).unwrap();
+            run(&mut server, &cmd).unwrap();
             // Dead soldiers leave ammo behind, so the count can rise again.
-            lowest = lowest.min(server.player().ammo);
+            lowest = lowest.min(me(&server).ammo);
         }
         assert!(lowest < ammo);
         killed += (server.totals().monsters[0] > 0) as u32;
-        hurt += (server.player().health < 100) as u32;
+        hurt += (me(&server).health < 100) as u32;
     }
     assert!(killed >= 5 && hurt >= 2, "killed {killed}, hurt {hurt}");
 }
@@ -179,15 +175,15 @@ fn the_exit_leads_to_the_next_map_with_the_inventory() {
     let shotgun = entity(&server, |e| e.class() == "weapon_supershotgun");
     fly_to(&mut server, origin(&shotgun) + Vec3::new(0.0, 0.0, 30.0));
     wait(&mut server, 50);
-    let ammo = server.player().ammo;
+    let ammo = me(&server).ammo;
     assert!(ammo > 25);
 
     let exit = entity(&server, |e| e.class() == "trigger_changelevel");
     let (mins, maxs) = bounds(&server, model(&exit));
-    server.take_events();
+    take_events(&mut server);
     fly_to(&mut server, (mins + maxs) * 0.5);
     wait(&mut server, 50);
-    let events = server.take_events();
+    let events = take_events(&mut server);
     assert!(events.contains(&Event::Intermission(None)), "{events:?}");
     assert_eq!(server.exit(), None);
 
@@ -198,11 +194,11 @@ fn the_exit_leads_to_the_next_map_with_the_inventory() {
         buttons: BUTTON_ATTACK,
         ..Default::default()
     };
-    server.run_command(&cmd).unwrap();
+    run(&mut server, &cmd).unwrap();
     assert_eq!(server.exit(), Some(&Exit::Map("e1m2".into())));
-    let carried = server.carry_over().unwrap();
+    let carried = server.carry_over(ME).unwrap();
     let next = data.start("e1m2", &NORMAL, Some(&carried)).unwrap();
-    assert_eq!(next.player().ammo, ammo);
+    assert_eq!(next.player(ME).ammo, ammo);
 }
 
 #[test]
@@ -212,7 +208,7 @@ fn lava_kills_and_a_button_restarts() {
     let lava = find_liquid(&server, Contents::LAVA, 4.0);
     fly_to(&mut server, lava);
     wait(&mut server, 600);
-    assert!(server.player().health <= 0);
+    assert!(me(&server).health <= 0);
     assert_eq!(server.exit(), None);
     let cmd = UserCmd {
         msec: 13,
@@ -220,7 +216,7 @@ fn lava_kills_and_a_button_restarts() {
         ..Default::default()
     };
     for _ in 0..10 {
-        server.run_command(&cmd).unwrap();
+        run(&mut server, &cmd).unwrap();
         wait(&mut server, 1);
     }
     assert_eq!(server.exit(), Some(&Exit::Restart));
@@ -246,7 +242,7 @@ fn halls_of_the_first_map_set_the_skill() {
         ..Default::default()
     };
     for _ in 0..60 {
-        server.run_command(&north).unwrap();
+        run(&mut server, &north).unwrap();
     }
     assert_eq!(server.skill(), 2);
 }
@@ -283,7 +279,7 @@ fn find_liquid(server: &Server, wanted: Contents, depth: f32) -> Vec3 {
 /// Runs the same commands through the server and through the movement code
 /// alone.
 fn compare_movement(server: &mut Server, commands: u32) -> Vec3 {
-    let start = server.player();
+    let start = me(server);
     let mut state = PlayerState {
         origin: start.origin,
         velocity: start.velocity,
@@ -303,10 +299,10 @@ fn compare_movement(server: &mut Server, commands: u32) -> Vec3 {
             buttons: BUTTON_JUMP * (i / 25 % 2) as u8,
             ..Default::default()
         };
-        server.run_command(&cmd).unwrap();
+        run(server, &cmd).unwrap();
         state.angles = cmd.angles;
         player_move(&mut state, &cmd, &MoveVars::default(), &scene);
-        let player = server.player();
+        let player = me(server);
         assert_eq!(player.origin, state.origin, "command {i}");
         assert_eq!(player.velocity, state.velocity, "command {i}");
     }

@@ -1,8 +1,8 @@
 //! Runs the game: entities, QuakeC, physics and the player.
 //!
-//! There is one player and no network yet. The client calls
-//! [`Server::run_command`] for every movement command and then reads the state
-//! it needs.
+//! [`Server`] runs one level. Players join with [`Server::add_player`], hand in
+//! commands with [`Server::queue`], and [`Server::tick`] advances the world.
+//! [`Host`] adds everything around it: connections, changes of levels, saving.
 //!
 //! Works with the single-player program from the pak files and with
 //! QuakeWorld's. Players move by QuakeWorld's rules in both cases.
@@ -12,11 +12,14 @@
 #![allow(clippy::too_many_arguments)]
 
 mod builtins;
+mod effects;
 mod entity;
+mod host;
 mod monsters;
 mod names;
 mod physics;
 mod player;
+mod save;
 mod spawn;
 mod text;
 mod view;
@@ -27,11 +30,14 @@ use std::rc::Rc;
 
 use formats::Bsp;
 use progs::{Error, Step, Vm};
+use protocol::Ambient;
 
+pub use host::{Host, LevelSource};
 pub use progs::{Error as GameError, Progs, Result};
-pub use spawn::{Carried, Settings};
+pub use protocol::{Effect, EntityState, Event, Mode, PlayerInfo, PlayerView, Totals};
+pub use save::SavedGame;
+pub use spawn::{Inventory, Settings};
 pub use text::Texts;
-pub use view::{EntityState, PlayerView, Totals};
 
 use entity::EntityInfo;
 use names::{Fields, Globals};
@@ -40,7 +46,6 @@ use pmove::Vec3;
 /// Entity number. 0 is the world.
 pub type Ent = usize;
 const WORLD: Ent = 0;
-const PLAYER: Ent = 1;
 
 pub const NUM_LIGHT_STYLES: usize = 64;
 
@@ -72,17 +77,11 @@ pub enum Model {
     File,
 }
 
-/// Something the client has to show once.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Event {
-    Print(String),
-    /// Shown in the middle of the screen.
-    Center(String),
-    /// Story text at the end of an episode.
-    Finale(String),
-    /// The level is over. QuakeWorld says where the camera goes, otherwise it
-    /// stays with the player.
-    Intermission(Option<(Vec3, Vec3)>),
+/// What happened since the last look, each for one player or for all.
+#[derive(Default)]
+pub struct Output {
+    pub events: Vec<(Option<Ent>, Event)>,
+    pub effects: Vec<(Option<Ent>, Effect)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,19 +102,24 @@ pub struct Server {
     /// Indexed by the `modelindex` field.
     models: Vec<(String, Model)>,
     statics: Vec<EntityState>,
+    sounds: Vec<String>,
+    ambients: Vec<Ambient>,
     light_styles: Vec<String>,
     cvars: HashMap<String, String>,
-    events: Vec<Event>,
+    output: Output,
+    /// From now on, others have to be told about changes.
+    is_running: bool,
     exit: Option<Exit>,
-    /// Game messages arrive in pieces, see `builtins.rs`.
-    message: builtins::Message,
+    /// Game messages arrive in pieces, see `effects.rs`.
+    message: effects::Message,
     time: f64,
     /// Length of the current step.
     frame_time: f64,
     tick: u64,
     random: u32,
     sight: monsters::Sight,
-    player: player::Player,
+    /// The player with entity number 1 comes first.
+    players: Vec<Option<player::Player>>,
 }
 
 impl Server {
@@ -132,8 +136,20 @@ impl Server {
         self.light_styles.get(style).map_or("", String::as_str)
     }
 
-    pub fn take_events(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.events)
+    pub fn take_output(&mut self) -> Output {
+        std::mem::take(&mut self.output)
+    }
+
+    fn tell(&mut self, to: Option<Ent>, event: Event) {
+        self.output.events.push((to, event));
+    }
+
+    fn show(&mut self, to: Option<Ent>, effect: Effect) {
+        self.output.effects.push((to, effect));
+    }
+
+    pub(crate) fn is_player(&self, ent: Ent) -> bool {
+        (1..=self.players.len()).contains(&ent)
     }
 
     /// Set when the game wants to leave the level.

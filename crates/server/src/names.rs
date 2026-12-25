@@ -35,7 +35,8 @@ lookup_table!(Fields, field,
         health weaponmodel weaponframe currentammo takedamage chain view_ofs
         button0 button2 impulse fixangle v_angle netname enemy flags colormap team
         teleport_time armorvalue waterlevel watertype ideal_yaw yaw_speed goalentity
-        spawnflags owner,
+        spawnflags owner effects items weapon ammo_shells ammo_nails ammo_rockets
+        ammo_cells frags dmg_take dmg_save dmg_inflictor,
     optional: gravity maxspeed punchangle);
 
 lookup_table!(Globals, global,
@@ -45,7 +46,7 @@ lookup_table!(Globals, global,
         trace_allsolid trace_startsolid trace_fraction trace_endpos trace_plane_normal
         trace_plane_dist trace_ent trace_inopen trace_inwater
         StartFrame PlayerPreThink PlayerPostThink ClientConnect PutClientInServer
-        SetNewParms SetChangeParms,
+        SetNewParms SetChangeParms ClientDisconnect msg_entity,
     optional: deathmatch coop newmis);
 
 /// The one name that Rust reserves.

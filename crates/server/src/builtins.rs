@@ -5,35 +5,18 @@
 
 use pmove::{Vec3, angle_vectors};
 use progs::Error;
+use protocol::{Ambient, EntityState, SoundStart};
 
 use crate::entity::{flag, solid};
-use crate::view::EntityState;
 use crate::world::Clip;
-use crate::{Dialect, Ent, Event, Exit, Model, PLAYER, Result, Server, WORLD};
+use crate::{Dialect, Effect, Ent, Event, Exit, Model, Result, Server, WORLD};
 
 const DROP_HEIGHT: f32 = 256.0;
 const AIM_RANGE: f32 = 2048.0;
 /// The value of `takedamage` for things worth aiming at.
 const DAMAGE_AIM: i32 = 2;
-const NUM_SPAWN_PARAMETERS: usize = 16;
 /// Files without a map are treated as this large until QuakeC says otherwise.
 const DEFAULT_SIZE: Vec3 = Vec3::new(16.0, 16.0, 16.0);
-
-/// Destinations of game messages that everybody or one player must get.
-const RELIABLE: [i32; 2] = [1, 2];
-const MESSAGE_INTERMISSION: f32 = 30.0;
-const MESSAGE_FINALE: f32 = 31.0;
-
-/// A game message that is being written. The program sends them value by
-/// value. Effects are not shown yet, so most of them are dropped.
-#[derive(Default)]
-pub(crate) enum Message {
-    #[default]
-    None,
-    Finale,
-    /// Camera position and angles collected so far.
-    Intermission(Vec<f32>),
-}
 
 /// The rerelease finds its additional functions by name.
 fn number_of_named(name: &str) -> i32 {
@@ -80,7 +63,7 @@ pub(crate) fn leading_number(text: &str) -> f32 {
 }
 
 impl Server {
-    fn arg_num(&self, i: usize) -> f32 {
+    pub(crate) fn arg_num(&self, i: usize) -> f32 {
         f32::from_bits(self.vm.parameter(i))
     }
 
@@ -88,7 +71,7 @@ impl Server {
         Vec3(self.vm.vector_parameter(i))
     }
 
-    fn arg_ent(&self, i: usize) -> Result<Ent> {
+    pub(crate) fn arg_ent(&self, i: usize) -> Result<Ent> {
         let ent = self.vm.parameter(i) as Ent;
         if ent < self.entities.len() {
             Ok(ent)
@@ -97,7 +80,7 @@ impl Server {
         }
     }
 
-    fn arg_text(&self, i: usize) -> String {
+    pub(crate) fn arg_text(&self, i: usize) -> String {
         self.text_of(self.vm.parameter(i))
     }
 
@@ -147,6 +130,7 @@ impl Server {
             }
             3 => self.set_model(self.arg_ent(0)?, self.vm.parameter(1))?,
             4 => self.set_size(self.arg_ent(0)?, self.arg_vec(1), self.arg_vec(2))?,
+            8 => self.start_sound()?,
             7 => {
                 let value = self.random() as f32 / 32767.0;
                 self.return_num(value);
@@ -165,7 +149,7 @@ impl Server {
             }
             15 => {
                 let ent = self.arg_ent(0)?;
-                if ent <= PLAYER {
+                if ent == WORLD || self.is_player(ent) {
                     return Err(Error::new("cannot remove the world or a player"));
                 }
                 self.free(ent);
@@ -176,14 +160,26 @@ impl Server {
                 self.return_ent(ent);
             }
             18 => self.find()?,
-            19 | 68 | 76 | 77 => self.vm.set_result(self.vm.parameter(0)),
+            19 | 76 => {
+                self.vm.set_result(self.vm.parameter(0));
+                self.sound_index(&self.arg_text(0));
+            }
+            68 | 77 => self.vm.set_result(self.vm.parameter(0)),
+            21 => {
+                // Commands for the player's console. Only this one still means
+                // something.
+                let ent = self.arg_ent(0)?;
+                if self.is_player(ent) && self.arg_text(1).trim() == "bf" {
+                    self.tell(Some(ent), Event::Flash);
+                }
+            }
             20 | 75 => {
                 self.vm.set_result(self.vm.parameter(0));
                 self.model_index(&self.arg_text(0));
             }
             22 => self.find_radius(),
-            23 => self.events.push(Event::Print(self.arg_message(level))),
-            24 => self.events.push(Event::Print(self.arg_message(1 + level))),
+            23 => self.tell(None, Event::Print(self.arg_message(level))),
+            24 => self.tell_player(Event::Print(self.arg_message(1 + level)))?,
             26 => {
                 let value = self.arg_num(0);
                 let text = if value == value.trunc() {
@@ -206,7 +202,10 @@ impl Server {
                 let style = self.arg_num(0) as usize;
                 let text = self.arg_text(1);
                 if let Some(slot) = self.light_styles.get_mut(style) {
-                    *slot = text;
+                    slot.clone_from(&text);
+                    if self.is_running {
+                        self.tell(None, Event::LightStyle(style, text));
+                    }
                 }
             }
             36 => {
@@ -230,13 +229,17 @@ impl Server {
                 let found = (next..self.entities.len()).find(|&ent| !self.is_free(ent));
                 self.return_ent(found.unwrap_or(WORLD));
             }
+            48 => {
+                let [color, count] = [2, 3].map(|i| self.arg_num(i) as u8);
+                let particles = Effect::Particles(self.arg_vec(0), self.arg_vec(1), color, count);
+                self.show(None, particles);
+            }
             49 => self.change_yaw(self.this()),
             51 => {
                 let v = self.arg_vec(0);
                 self.vm.set_vector_result([pitch_of(v), yaw_of(v), 0.0]);
             }
-            52..=57 => self.write_number(self.arg_num(0) as i32, self.arg_num(1)),
-            58 => self.write_text(self.arg_text(1)),
+            52..=59 => self.write_message(number),
             67 => self.move_to_goal(self.this(), self.arg_num(0))?,
             69 => self.make_static(self.arg_ent(0)?),
             70 => self.leave_to(self.arg_text(0)),
@@ -244,14 +247,23 @@ impl Server {
                 let (name, value) = (self.arg_text(0), self.arg_text(1));
                 self.cvars.insert(name, value);
             }
-            73 => self.events.push(Event::Center(self.arg_message(1))),
-            78 => self.set_spawn_parameters(),
+            73 => self.tell_player(Event::Center(self.arg_message(1)))?,
+            74 => self.start_ambient(),
+            78 => {
+                let ent = self.arg_ent(0)?;
+                if self.is_player(ent)
+                    && let Some(player) = &self.players[ent - 1]
+                {
+                    let inventory = player.inventory;
+                    self.write_parameters(&inventory);
+                }
+            }
             80 => {
                 let value = self.info(self.arg_ent(0)?, &self.arg_text(1));
                 self.return_text(&value);
             }
             81 => self.return_num(leading_number(&self.arg_text(0))),
-            // Sounds, effects, debugging, and functions of the rerelease that
+            // Debugging, and functions of the rerelease that
             // report "not available" with a zero.
             _ => self.vm.set_result(0),
         }
@@ -276,8 +288,61 @@ impl Server {
         let known = self.models.iter().position(|(n, _)| n == name);
         known.unwrap_or_else(|| {
             self.models.push((name.into(), Model::File));
+            if self.is_running {
+                self.tell(None, Event::Model(name.into()));
+            }
             self.models.len() - 1
         })
+    }
+
+    fn sound_index(&mut self, name: &str) -> usize {
+        let known = self.sounds.iter().position(|n| n == name);
+        known.unwrap_or_else(|| {
+            self.sounds.push(name.into());
+            if self.is_running {
+                self.tell(None, Event::Sound(name.into()));
+            }
+            self.sounds.len() - 1
+        })
+    }
+
+    fn tell_player(&mut self, event: Event) -> Result<()> {
+        let ent = self.arg_ent(0)?;
+        if self.is_player(ent) {
+            self.tell(Some(ent), event);
+        }
+        Ok(())
+    }
+
+    fn start_sound(&mut self) -> Result<()> {
+        let ent = self.arg_ent(0)?;
+        // QuakeWorld adds flags to the channel.
+        let channel = self.arg_num(1) as u8 & 7;
+        let name = self.arg_text(2);
+        if name.is_empty() {
+            self.show(None, Effect::StopSound(ent, channel));
+            return Ok(());
+        }
+        let start = SoundStart {
+            entity: ent,
+            channel,
+            sound: self.sound_index(&name),
+            volume: self.arg_num(3).clamp(0.0, 1.0),
+            attenuation: self.arg_num(4).clamp(0.0, 4.0),
+            origin: self.middle(ent),
+        };
+        self.show(None, Effect::Sound(start));
+        Ok(())
+    }
+
+    fn start_ambient(&mut self) {
+        let ambient = Ambient {
+            origin: self.arg_vec(0),
+            sound: self.sound_index(&self.arg_text(1)),
+            volume: self.arg_num(2),
+            attenuation: self.arg_num(3),
+        };
+        self.ambients.push(ambient);
     }
 
     fn set_model(&mut self, ent: Ent, string: u32) -> Result<()> {
@@ -340,7 +405,7 @@ impl Server {
         Ok(())
     }
 
-    fn middle(&self, ent: Ent) -> Vec3 {
+    pub(crate) fn middle(&self, ent: Ent) -> Vec3 {
         let (mins, maxs) = (
             self.vec(ent, self.fields.mins),
             self.vec(ent, self.fields.maxs),
@@ -440,58 +505,32 @@ impl Server {
         self.exit.get_or_insert(Exit::Map(map));
     }
 
-    fn set_spawn_parameters(&mut self) {
-        for i in 0..NUM_SPAWN_PARAMETERS {
-            let value = self.player.spawn_parameters[i];
-            self.set_global_num(self.globals.parm1 + i, value);
-        }
-    }
-
     fn info(&self, ent: Ent, key: &str) -> String {
         match ent {
             WORLD => self.cvars.get(key).cloned().unwrap_or_default(),
-            PLAYER if key == "name" => crate::player::NAME.into(),
+            _ if self.is_player(ent) => {
+                let info = self.players[ent - 1].as_ref().map(|p| &p.info);
+                match (info, key) {
+                    (Some(info), "name") => info.name.clone(),
+                    (Some(info), "topcolor") => info.shirt.to_string(),
+                    (Some(info), "bottomcolor") => info.pants.to_string(),
+                    _ => String::new(),
+                }
+            }
             _ => String::new(),
-        }
-    }
-
-    fn write_number(&mut self, destination: i32, value: f32) {
-        if !RELIABLE.contains(&destination) {
-            return;
-        }
-        if let Message::Intermission(values) = &mut self.message {
-            values.push(value);
-            if let &[x, y, z, pitch, yaw, roll] = &values[..] {
-                let camera = (Vec3::new(x, y, z), Vec3::new(pitch, yaw, roll));
-                self.events.push(Event::Intermission(Some(camera)));
-                self.message = Message::None;
-            }
-            return;
-        }
-        if value == MESSAGE_FINALE {
-            self.message = Message::Finale;
-        } else if value == MESSAGE_INTERMISSION {
-            match self.dialect {
-                Dialect::Quake => self.events.push(Event::Intermission(None)),
-                Dialect::QuakeWorld => self.message = Message::Intermission(Vec::new()),
-            }
-        }
-    }
-
-    fn write_text(&mut self, text: String) {
-        if let Message::Finale = self.message {
-            let text = self.texts.message(&[text]);
-            self.events.push(Event::Finale(text));
-            self.message = Message::None;
         }
     }
 
     /// Turns an entity into decoration that costs nothing any more.
     fn make_static(&mut self, ent: Ent) {
-        self.statics.push(EntityState {
+        let state = EntityState {
             number: 0,
             ..self.entity_state(ent)
-        });
+        };
+        if self.is_running {
+            self.tell(None, Event::Static(state.clone()));
+        }
+        self.statics.push(state);
         self.free(ent);
     }
 }

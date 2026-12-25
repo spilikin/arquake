@@ -7,18 +7,20 @@ use pmove::{Contents, Vec3};
 
 use crate::entity::flag;
 use crate::world::Clip;
-use crate::{Ent, PLAYER, Result, Server, WORLD};
+use crate::{Ent, Result, Server, WORLD};
 
 const STEP_SIZE: f32 = 18.0;
-/// How often the visible area of the player is computed.
+/// How often the visible area of a player is computed. With several players,
+/// each gets a turn.
 const SIGHT_INTERVAL: f64 = 0.1;
 
-/// Parts of the map that the player can see.
+/// Parts of the map that a player can see.
 #[derive(Default)]
 pub(crate) struct Sight {
-    checked_at: f64,
+    pub checked_at: f64,
+    pub player: Ent,
     /// Per leaf. Empty means everything.
-    visible: Vec<bool>,
+    pub visible: Vec<bool>,
 }
 
 /// Cuts an angle to the precision of the network protocol. Monsters turn in
@@ -268,33 +270,47 @@ impl Server {
         Ok(())
     }
 
-    /// The player, if `ent` might be in sight. A cheap test before traces.
+    /// A player, if `ent` might be in sight. A cheap test before traces.
     pub(crate) fn visible_player(&mut self, ent: Ent) -> Ent {
-        let eyes = |ent: Ent| {
-            let eyes = self.vec(ent, self.fields.origin) + self.vec(ent, self.fields.view_ofs);
-            self.map.leaf_at(eyes.0)
-        };
-        if self.num(PLAYER, self.fields.health) <= 0.0
-            || self.has_flag(PLAYER, flag::NO_TARGET)
-            || !self.has_flag(PLAYER, flag::CLIENT)
-        {
+        if self.time - self.sight.checked_at >= SIGHT_INTERVAL {
+            self.sight = self.look_from_next_player();
+        }
+        let player = self.sight.player;
+        if player == WORLD || !self.can_be_noticed(player) {
             return WORLD;
         }
-        let own_leaf = eyes(ent);
-        if self.time - self.sight.checked_at >= SIGHT_INTERVAL {
-            let mut visible = Vec::new();
-            if let Some(leafs) = self.map.visible_leafs(eyes(PLAYER)) {
-                visible = vec![false; self.map.leafs.len()];
-                for leaf in leafs {
-                    visible[leaf] = true;
-                }
-            }
-            self.sight = Sight {
-                checked_at: self.time,
-                visible,
-            };
-        }
+        let own_leaf = self.map.leaf_at(self.eyes(ent).0);
         let seen = self.sight.visible.get(own_leaf).copied().unwrap_or(true);
-        if own_leaf != 0 && seen { PLAYER } else { WORLD }
+        if own_leaf != 0 && seen { player } else { WORLD }
+    }
+
+    fn can_be_noticed(&self, player: Ent) -> bool {
+        !self.is_free(player)
+            && self.num(player, self.fields.health) > 0.0
+            && !self.has_flag(player, flag::NO_TARGET)
+            && self.has_flag(player, flag::CLIENT)
+    }
+
+    fn look_from_next_player(&self) -> Sight {
+        let count = self.players.len();
+        let mut others = (0..count).map(|i| (self.sight.player + i) % count + 1);
+        let player = others.find(|&p| self.can_be_noticed(p)).unwrap_or(WORLD);
+        let leaf = self.map.leaf_at(self.eyes(player).0);
+        let mut visible = Vec::new();
+        if let Some(leafs) = self.map.visible_leafs(leaf) {
+            visible = vec![false; self.map.leafs.len()];
+            for leaf in leafs {
+                visible[leaf] = true;
+            }
+        }
+        Sight {
+            checked_at: self.time,
+            player,
+            visible,
+        }
+    }
+
+    pub(crate) fn eyes(&self, ent: Ent) -> Vec3 {
+        self.vec(ent, self.fields.origin) + self.vec(ent, self.fields.view_ofs)
     }
 }

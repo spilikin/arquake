@@ -119,7 +119,7 @@ impl Server {
     }
 
     pub(crate) fn allocate(&mut self) -> progs::Result<Ent> {
-        let first = crate::PLAYER + 1;
+        let first = self.players.len() + 1;
         let reusable = |info: &EntityInfo| {
             info.free && (info.freed_at < START_TIME || self.time - info.freed_at > REUSE_DELAY)
         };

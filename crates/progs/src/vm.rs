@@ -88,6 +88,14 @@ pub enum Step {
     Engine(usize),
 }
 
+/// The contents of a running program, for saved games.
+pub struct Memory {
+    pub globals: Vec<u32>,
+    pub fields: Vec<u32>,
+    pub strings: Vec<Vec<u8>>,
+    pub next_temporary: usize,
+}
+
 /// A running program with its variables and all entities.
 ///
 /// Entities are numbered from 0, the world. In globals and fields, an entity
@@ -148,6 +156,36 @@ impl Vm {
             world_is_writable: true,
             progs,
         })
+    }
+
+    /// Everything that changes while a program runs. Only between calls.
+    pub fn memory(&self) -> Memory {
+        Memory {
+            globals: self.globals.clone(),
+            fields: self.fields.clone(),
+            strings: self.strings.clone(),
+            next_temporary: self.next_temporary,
+        }
+    }
+
+    /// Goes back to a state that the same program was in.
+    pub fn restore(&mut self, memory: Memory) -> Result<()> {
+        let size = self.progs.entity_size;
+        if memory.globals.len() != self.globals.len()
+            || memory.fields.is_empty()
+            || !memory.fields.len().is_multiple_of(size)
+            || memory.strings.len() < TEMPORARY_STRINGS
+            || memory.next_temporary >= TEMPORARY_STRINGS
+        {
+            return Err(Error::new("the saved state belongs to another program"));
+        }
+        self.globals = memory.globals;
+        self.fields = memory.fields;
+        self.strings = memory.strings;
+        self.next_temporary = memory.next_temporary;
+        let kept = self.strings.iter().enumerate().skip(TEMPORARY_STRINGS);
+        self.interned = kept.map(|(i, s)| (s.clone(), !(i as u32))).collect();
+        Ok(())
     }
 
     pub fn progs(&self) -> &Progs {

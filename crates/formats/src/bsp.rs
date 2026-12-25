@@ -88,6 +88,8 @@ pub struct Leaf {
     pub contents: Contents,
     vis_offset: Option<usize>,
     pub faces: std::ops::Range<usize>,
+    /// Loudness of the sounds of water, sky, slime and lava.
+    pub ambience: [u8; 4],
 }
 
 pub struct Model {
@@ -339,6 +341,7 @@ impl Bsp {
                     leaf_faces.len(),
                     "leaf face",
                 )?,
+                ambience: r.array()?,
             })
         })?;
 
@@ -489,6 +492,35 @@ impl Bsp {
             node = n.children[(distance <= 0.0) as usize];
         }
         !node as usize
+    }
+
+    /// Leafs that a box reaches into.
+    pub fn leafs_touching(&self, mins: [f32; 3], maxs: [f32; 3]) -> Vec<usize> {
+        let mut leafs = Vec::new();
+        let mut open = vec![self.models[0].head_nodes[0]];
+        while let Some(node) = open.pop() {
+            if node < 0 {
+                leafs.push(!node as usize);
+                continue;
+            }
+            let node = &self.nodes[node as usize];
+            let plane = &self.planes[node.plane as usize];
+            // The corners furthest along and against the normal.
+            let reach = |far: bool| -> f32 {
+                let corner = |i: usize| {
+                    let high = (plane.normal[i] >= 0.0) == far;
+                    if high { maxs[i] } else { mins[i] }
+                };
+                (0..3).map(|i| corner(i) * plane.normal[i]).sum()
+            };
+            if reach(true) >= plane.dist {
+                open.push(node.children[0]);
+            }
+            if reach(false) <= plane.dist {
+                open.push(node.children[1]);
+            }
+        }
+        leafs
     }
 
     /// Leafs potentially visible from `leaf`, or `None` if everything is.
