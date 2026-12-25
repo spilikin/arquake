@@ -9,6 +9,7 @@ license = "GPL-2.0-or-later"
 publish = false
 
 [workspace.dependencies]
+formats = { path = "crates/formats" }
 pmove = { path = "crates/pmove" }
 
 # Unoptimized float code is too slow to play or to run the differential test.
