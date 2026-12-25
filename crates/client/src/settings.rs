@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use internet::{Identity, Invitation};
 use protocol::PlayerInfo;
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
 const FILE: &str = "settings.txt";
+const IDENTITY_FILE: &str = "identity";
+const MAX_RECENT: usize = 5;
 
 /// Something that can be pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,6 +107,7 @@ pub enum Action {
     PreviousWeapon,
     Scores,
     Chat,
+    Invite,
     QuickSave,
     QuickLoad,
     Restart,
@@ -139,6 +143,7 @@ pub const ACTIONS: &[(Action, &str, &str, &[Button])] = {
         (PreviousWeapon, "previous_weapon", "Previous weapon", &[WheelDown]),
         (Scores, "scores", "Show scores", &[Key(Tab)]),
         (Chat, "chat", "Chat", &[Key(KeyT)]),
+        (Invite, "invite", "Copy invitation", &[Key(KeyI)]),
         (QuickSave, "quick_save", "Quick save", &[Key(F6)]),
         (QuickLoad, "quick_load", "Quick load", &[Key(F9)]),
         (Restart, "restart", "Restart level", &[Key(KeyR)]),
@@ -165,6 +170,12 @@ pub struct Settings {
     pub fullscreen: bool,
     /// The server that was joined last.
     pub address: String,
+    /// Names and addresses of the games joined last, the latest first.
+    pub recent: Vec<(String, String)>,
+    /// Whether friends can join over the internet.
+    pub internet: bool,
+    /// Used instead of the public relay servers, unless it is empty.
+    pub relay: String,
     buttons: BTreeMap<Button, Action>,
 }
 
@@ -184,6 +195,9 @@ impl Default for Settings {
             show_speed: false,
             fullscreen: false,
             address: String::new(),
+            recent: Vec::new(),
+            internet: true,
+            relay: String::new(),
             buttons: buttons.collect(),
         }
     }
@@ -211,6 +225,21 @@ impl Settings {
         self.buttons.retain(|_, a| *a != action);
     }
 
+    /// Puts a game on top of the list.
+    pub fn remember(&mut self, name: &str, address: &str) {
+        let invitation = Invitation::find(address);
+        self.recent.retain(|(_, known)| {
+            // A renewed invitation of the same host replaces the old one.
+            let is_same_host = match (invitation, Invitation::find(known)) {
+                (Some(a), Some(b)) => a.has_same_host(&b),
+                _ => false,
+            };
+            known != address && !is_same_host
+        });
+        self.recent.insert(0, (name.into(), address.into()));
+        self.recent.truncate(MAX_RECENT);
+    }
+
     /// Exponent for the renderer. Less is brighter.
     pub fn gamma(&self) -> f32 {
         1.0 - self.brightness * 0.5
@@ -231,7 +260,12 @@ impl Settings {
             format!("show_speed {}", self.show_speed),
             format!("fullscreen {}", self.fullscreen),
             format!("address {}", self.address),
+            format!("internet {}", self.internet),
+            format!("relay {}", self.relay),
         ];
+        for (name, address) in &self.recent {
+            lines.push(format!("recent {address} {name}"));
+        }
         for (action, name, _, _) in ACTIONS {
             let buttons: Vec<String> = self.buttons(*action).map(Button::name).collect();
             lines.push(format!("bind_{name} {}", buttons.join(" ")));
@@ -265,6 +299,13 @@ impl Settings {
                 "show_speed" => set(&mut settings.show_speed, value),
                 "fullscreen" => set(&mut settings.fullscreen, value),
                 "address" => settings.address = value.into(),
+                "internet" => set(&mut settings.internet, value),
+                "relay" => settings.relay = value.into(),
+                "recent" if settings.recent.len() < MAX_RECENT => {
+                    if let Some((address, name)) = value.split_once(' ') {
+                        settings.recent.push((name.into(), address.into()));
+                    }
+                }
                 _ => {
                     let name = key.strip_prefix("bind_");
                     let action = ACTIONS.iter().find(|(_, n, _, _)| Some(*n) == name);
@@ -335,6 +376,27 @@ impl Storage {
         }
     }
 
+    /// The identity from the last time, or a new one.
+    pub fn load_identity(&self) -> Identity {
+        let kept = self.dir().and_then(|dir| fs::read(dir.join(IDENTITY_FILE)));
+        kept.ok()
+            .and_then(|bytes| Identity::from_bytes(&bytes))
+            .unwrap_or_else(|| {
+                let identity = Identity::generate();
+                self.save_identity(&identity);
+                identity
+            })
+    }
+
+    pub fn save_identity(&self, identity: &Identity) {
+        let is_kept = self.dir.is_some();
+        if let Err(e) = self.write(IDENTITY_FILE, &identity.to_bytes())
+            && is_kept
+        {
+            eprintln!("cannot keep the identity, invitations will change: {e}");
+        }
+    }
+
     pub fn read_game(&self, name: &str) -> io::Result<Vec<u8>> {
         fs::read(self.dir()?.join(format!("{name}.sav")))
     }
@@ -353,7 +415,12 @@ impl Storage {
         let dir = self.dir()?;
         fs::create_dir_all(dir)?;
         let unfinished = dir.join(format!("{name}.new"));
-        fs::write(&unfinished, data)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        // The identity is a secret, the rest is nobody's business either.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&unfinished)?.write_all(data)?;
         fs::rename(unfinished, dir.join(name))
     }
 }
@@ -368,13 +435,34 @@ mod tests {
             sensitivity: 4.5,
             address: "10.0.0.2:4000".into(),
             always_run: false,
+            internet: false,
+            relay: "https://relay.example".into(),
             ..Settings::default()
         };
+        settings.remember("Ann of Quake", "10.0.0.2");
         settings.unbind(Action::Fly);
         settings.bind(Action::Jump, Button::WheelDown);
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
         assert_eq!(settings.action(Button::WheelDown), Some(Action::Jump));
         assert_eq!(settings.buttons(Action::Jump).count(), 1);
+    }
+
+    #[test]
+    fn recent_games_are_listed_once_per_host() {
+        let mut settings = Settings::default();
+        let mut friend = Identity::generate();
+        settings.remember("friend", &friend.invitation().to_string());
+        settings.remember("server", "10.0.0.2");
+        friend.renew();
+        let renewed = friend.invitation().to_string();
+        settings.remember("friend", &renewed);
+        let expected = [("friend", renewed.as_str()), ("server", "10.0.0.2")];
+        let expected = expected.map(|(name, address)| (name.into(), address.into()));
+        assert_eq!(settings.recent, expected);
+        for i in 0..9 {
+            settings.remember("other", &format!("10.0.1.{i}"));
+        }
+        assert_eq!(settings.recent.len(), MAX_RECENT);
     }
 
     #[test]

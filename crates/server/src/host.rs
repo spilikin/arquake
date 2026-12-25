@@ -14,6 +14,11 @@ use crate::{Ent, Exit, Inventory, Result, SavedGame, Server, Settings, Texts};
 
 /// Ticks from one snapshot to the next for players on other computers.
 const REMOTE_INTERVAL: u64 = 2;
+/// Relay servers carry about 30 KB per second for a host. That is enough for this
+/// many players. If there are more, they get half as many snapshots.
+const MAX_RELAYED: usize = 3;
+/// Ticks between two looks at the connections, about two seconds.
+const PING_INTERVAL: u64 = 150;
 /// Effects that may wait for the next snapshot.
 const MAX_EFFECTS: usize = 128;
 const MAX_CHAT: usize = 120;
@@ -62,6 +67,7 @@ struct Peer {
     snapshots: u32,
     effects: Vec<Effect>,
     frags: i32,
+    is_relayed: bool,
     is_gone: bool,
 }
 
@@ -138,6 +144,24 @@ impl Host {
         self.peers.iter().filter(|p| p.info.is_some()).count()
     }
 
+    /// Players on other computers, with their names.
+    pub fn guests(&self) -> impl Iterator<Item = (Ent, &str)> {
+        let guests = self.peers.iter().filter(|p| !p.link.is_local());
+        guests.filter_map(|p| Some((p.ent, p.info.as_ref()?.name.as_str())))
+    }
+
+    /// Sends a guest away.
+    pub fn remove_guest(&mut self, ent: Ent) {
+        let now = self.now();
+        let mut guests = self.peers.iter_mut().filter(|p| !p.link.is_local());
+        if let Some(peer) = guests.find(|p| p.info.is_some() && p.ent == ent) {
+            peer.send(&ServerMessage::Refused("the host has removed you".into()));
+            let _ = peer.channel.transmit(&mut *peer.link, None, now);
+            peer.link.block();
+            peer.is_gone = true;
+        }
+    }
+
     /// Lets others join in this way from now on.
     pub fn listen(&mut self, listener: Box<dyn Listener>) {
         self.listeners.push(listener);
@@ -157,6 +181,7 @@ impl Host {
             snapshots: 0,
             effects: Vec::new(),
             frags: 0,
+            is_relayed: false,
             is_gone: false,
         });
     }
@@ -207,8 +232,23 @@ impl Host {
         if let Some(exit) = self.server.exit().cloned() {
             self.change_level(exit)?;
         }
+        if self.ticks.is_multiple_of(PING_INTERVAL) {
+            self.look_at_connections();
+        }
         self.transmit();
         Ok(())
+    }
+
+    fn look_at_connections(&mut self) {
+        let mut pings = Vec::new();
+        for peer in self.peers.iter_mut().filter(|p| !p.link.is_local()) {
+            peer.is_relayed = peer.link.is_relayed();
+            if peer.is_playing {
+                let milliseconds = (peer.channel.round_trip() * 1000.0) as u32;
+                pings.push(Event::Ping(peer.ent, milliseconds, peer.is_relayed));
+            }
+        }
+        pings.into_iter().for_each(|ping| self.announce(ping));
     }
 
     fn accept(&mut self) {
@@ -440,8 +480,11 @@ impl Host {
             .peers
             .iter()
             .filter_map(|p| Some((p.ent, p.info.clone()?)));
+        let mut own = self.peers.iter().filter(|p| p.link.is_local());
+        let host = own.find_map(|p| Some(p.info.as_ref()?.name.clone()));
         let level = Level {
             number: self.level,
+            host: host.unwrap_or_else(|| "a server".into()),
             map: self.map.clone(),
             checksum: self.map_checksum,
             mode: self.settings.mode,
@@ -465,8 +508,13 @@ impl Host {
 
     fn transmit(&mut self) {
         let now = self.now();
+        let relayed = self.peers.iter().filter(|p| p.is_relayed).count();
         for peer in &mut self.peers {
-            let is_due = peer.link.is_local() || self.ticks.is_multiple_of(REMOTE_INTERVAL);
+            let interval = match peer.is_relayed && relayed > MAX_RELAYED {
+                true => 2 * REMOTE_INTERVAL,
+                false => REMOTE_INTERVAL,
+            };
+            let is_due = peer.link.is_local() || self.ticks.is_multiple_of(interval);
             let snapshot = (peer.is_playing && is_due).then(|| {
                 peer.snapshots += 1;
                 let waiting = self.server.queued(peer.ent) as u32;

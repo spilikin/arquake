@@ -6,8 +6,8 @@ Player movement is the original QuakeWorld physics, air steering and bunny
 hopping included. It is tested to match the original C code bit for bit.
 
 **Status:** single player, cooperative play and deathmatch work, driven by the
-original QuakeC game code, with sound, effects, menus and saved games. Players
-can join over the local network. Playing over the internet is not there yet.
+original QuakeC game code, with sound, effects, menus and saved games. Friends
+can join over the internet with an invitation link.
 
 ## Install
 
@@ -50,6 +50,7 @@ cargo run --release -- --help
 | Shift | walk |
 | Tab | scores |
 | T | chat |
+| I | copy an invitation, when hosting |
 | F6, F9 | quick save, quick load |
 | F | fly through walls (single player) |
 | R | restart the level (single player) |
@@ -62,17 +63,31 @@ games are kept in `~/Library/Application Support/arquake`.
 
 ## Play together
 
-One player hosts, in the menu or with
+One player hosts, in the menu under Multiplayer or with `--host`, and presses I
+to copy an invitation. The others open the link or paste it in the menu under
+Multiplayer. Nobody needs an account or has to change the router. Everybody
+needs the same map files.
 
 ```sh
-cargo run --release -- --host                    # cooperative
-cargo run --release -- --host --deathmatch --map dm4
-cargo run --release -- --dedicated --map start   # server only
+arquake --host                            # cooperative
+arquake --host --deathmatch --map dm4
+arquake --host --local                    # not on the internet
+arquake --dedicated --map start           # server only, prints an invitation
+arquake --join LINK                       # or an address in the local network
 ```
 
-The others join with `--join ADDRESS` or in the menu. Everybody needs the same
-map files. The connection uses UDP port 27500 and is not encrypted, so keep it
-to networks you trust.
+The invitation of a computer stays the same until its owner replaces it in the
+menu. Guests can be removed there, too.
+
+Connections use [iroh](https://www.iroh.computer). They are encrypted and go
+directly from player to player if the networks allow it. Players can then see
+each other's IP address. Otherwise a relay server passes on the packets, which
+it cannot read. The public relays are free but limited, which is enough for
+about four guests. `--relay URL`, or `relay URL` in `settings.txt`, uses another
+one.
+
+In the local network, `--join ADDRESS` works without the internet, over UDP port
+27500. That connection is not encrypted.
 
 ## Test
 

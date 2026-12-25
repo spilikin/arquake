@@ -205,18 +205,24 @@ fn draw_totals(canvas: &mut Canvas, status: &Status) {
 
 fn draw_scores(canvas: &mut Canvas, library: &Library, status: &Status) {
     canvas.picture_centered("ranking", 8.0);
-    let left = canvas.centered(24.0 * CHAR);
-    for (i, (number, info, frags)) in status.scores.iter().enumerate() {
+    let left = canvas.centered(36.0 * CHAR);
+    for (i, score) in status.scores.iter().enumerate() {
+        let info = score.info;
         let y = 40.0 + i as f32 * (CHAR + 2.0);
         let [shirt, pants] = [info.shirt, info.pants].map(|row| cloth_color(library, row));
         canvas.fill([left, y, 40.0, 4.0], shirt);
         canvas.fill([left, y + 4.0, 40.0, 4.0], pants);
-        canvas.text(&format!("{frags:3}"), left + 8.0, y, Font::White);
-        if *number == status.own {
+        canvas.text(&format!("{:3}", score.frags), left + 8.0, y, Font::White);
+        if score.player == status.own {
             canvas.glyph(16, left, y);
             canvas.glyph(17, left + 32.0, y);
         }
         canvas.text(&info.name, left + 48.0, y, Font::White);
+        if let Some(ping) = score.ping {
+            let way = if ping.is_relayed { " relay" } else { "" };
+            let text = format!("{:4} ms{way}", ping.milliseconds.min(9999));
+            canvas.text(&text, left + 22.0 * CHAR, y, Font::Bronze);
+        }
     }
 }
 

@@ -1,8 +1,8 @@
 use std::io;
 
 /// Largest packet that every link has to carry. Bigger ones get split up by
-/// networks on the way, or do not arrive at all.
-pub const MAX_PACKET: usize = 1200;
+/// networks on the way, or do not arrive at all. QUIC only guarantees 1162.
+pub const MAX_PACKET: usize = 1100;
 
 /// A way to reach one other computer.
 ///
@@ -24,6 +24,15 @@ pub trait Link {
     fn is_local(&self) -> bool {
         false
     }
+
+    /// Whether a server in between passes on the packets. Such servers limit
+    /// how much they carry.
+    fn is_relayed(&self) -> bool {
+        false
+    }
+
+    /// Ends the link and, if possible, keeps the other side from coming back.
+    fn block(&mut self) {}
 }
 
 /// Waits for others who want to join.
@@ -42,5 +51,13 @@ impl Link for Box<dyn Link> {
 
     fn is_local(&self) -> bool {
         (**self).is_local()
+    }
+
+    fn is_relayed(&self) -> bool {
+        (**self).is_relayed()
+    }
+
+    fn block(&mut self) {
+        (**self).block();
     }
 }

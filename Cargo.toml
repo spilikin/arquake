@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 formats = { path = "crates/formats" }
+internet = { path = "crates/internet" }
 pmove = { path = "crates/pmove" }
 protocol = { path = "crates/protocol" }
 progs = { path = "crates/progs" }

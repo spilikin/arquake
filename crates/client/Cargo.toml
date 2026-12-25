@@ -7,7 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+arboard = { version = "3", default-features = false }
 formats.workspace = true
+internet.workspace = true
 pmove.workspace = true
 png = "0.18"
 protocol.workspace = true
@@ -19,4 +21,4 @@ winit = "0.30"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSData", "NSNotification", "NSString"] }

@@ -3,10 +3,82 @@ use std::io::{self, IsTerminal};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 
-use objc2::{AnyThread, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSImage};
-use objc2_foundation::NSData;
+use objc2::rc::Retained;
+use objc2::runtime::NSObject;
+use objc2::{AnyThread, MainThreadMarker, define_class, msg_send, sel};
+use objc2_app_kit::{NSApplication, NSApplicationWillFinishLaunchingNotification, NSImage};
+use objc2_foundation::{
+    NSAppleEventDescriptor, NSAppleEventManager, NSData, NSNotification, NSNotificationCenter,
+    NSString,
+};
+
+/// Event class and number of an opened link, and the parameter with its text.
+const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
+const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+
+/// A link that was opened and waits for the game.
+static LINK: Mutex<Option<String>> = Mutex::new(None);
+
+define_class!(
+    // SAFETY: NSObject has no rules for subclasses, and there is no Drop.
+    #[unsafe(super(NSObject))]
+    struct LinkReceiver;
+
+    impl LinkReceiver {
+        #[unsafe(method(willFinishLaunching:))]
+        fn will_finish_launching(&self, _: &NSNotification) {
+            let manager = NSAppleEventManager::sharedAppleEventManager();
+            // SAFETY: the method below has the signature of such a handler, and
+            // `receive_links` keeps the receiver forever.
+            unsafe {
+                let () = msg_send![
+                    &manager,
+                    setEventHandler: self,
+                    andSelector: sel!(handleEvent:withReplyEvent:),
+                    forEventClass: GET_URL,
+                    andEventID: GET_URL,
+                ];
+            }
+        }
+
+        #[unsafe(method(handleEvent:withReplyEvent:))]
+        fn handle_event(&self, event: &NSAppleEventDescriptor, _: &NSAppleEventDescriptor) {
+            // SAFETY: both methods have these signatures.
+            let text: Option<Retained<NSString>> = unsafe {
+                let link: Option<Retained<NSAppleEventDescriptor>> =
+                    msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT];
+                link.and_then(|link| msg_send![&link, stringValue])
+            };
+            if let Some(text) = text {
+                *LINK.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_string());
+            }
+        }
+    }
+);
+
+/// Listens for links of the app. To be called before the event loop runs,
+/// because the link that starts the app arrives while it launches.
+pub fn receive_links() {
+    // SAFETY: NSObject can always be created like this.
+    let receiver: Retained<LinkReceiver> = unsafe { msg_send![LinkReceiver::alloc(), init] };
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: the receiver has this method and stays forever.
+    unsafe {
+        center.addObserver_selector_name_object(
+            &receiver,
+            sel!(willFinishLaunching:),
+            Some(NSApplicationWillFinishLaunchingNotification),
+            None,
+        );
+    }
+    std::mem::forget(receiver);
+}
+
+pub fn take_link() -> Option<String> {
+    LINK.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
 
 /// Without an app bundle, macOS shows a generic icon unless the running program
 /// brings its own.

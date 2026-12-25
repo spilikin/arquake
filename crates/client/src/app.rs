@@ -7,7 +7,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::client::Client;
@@ -24,9 +24,12 @@ pub fn run(mut client: Client, options: &Options) -> Result<(), Box<dyn Error>> 
     client.settings.fullscreen |= options.fullscreen;
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    #[cfg(target_os = "macos")]
+    crate::macos::receive_links();
     let mut app = App {
         client,
         screen: None,
+        modifiers: ModifiersState::empty(),
         is_focused: false,
         is_captured: false,
         scrolled: 0.0,
@@ -46,6 +49,7 @@ struct Screen {
 struct App {
     client: Client,
     screen: Option<Screen>,
+    modifiers: ModifiersState,
     is_focused: bool,
     /// Whether the mouse is held in the window.
     is_captured: bool,
@@ -113,6 +117,15 @@ impl App {
             if is_down && !event.repeat {
                 self.client.settings.fullscreen = !self.client.settings.fullscreen;
             }
+            return;
+        }
+        let is_shortcut = if cfg!(target_os = "macos") {
+            self.modifiers.super_key()
+        } else {
+            self.modifiers.control_key()
+        };
+        if is_shortcut && is_down && key == KeyCode::KeyV {
+            self.client.paste();
             return;
         }
         let text = event.text.as_deref();
@@ -193,6 +206,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => self.scroll(delta),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event, .. } => self.press_key(&event),
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.draw() {
@@ -215,6 +229,10 @@ impl ApplicationHandler for App {
         if self.client.is_over {
             event_loop.exit();
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(link) = crate::macos::take_link() {
+            self.client.open_invitation(&link);
         }
         self.update_window();
         if self.last_frame.elapsed() > MAX_PAUSE && self.client.is_shared() {

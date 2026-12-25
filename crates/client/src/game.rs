@@ -1,6 +1,6 @@
 //! Plays a game, on this computer or on another one.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::io;
 use std::rc::Rc;
@@ -86,6 +86,7 @@ struct Play {
     /// Per model, see [`formats::mdl::flags`].
     model_flags: Vec<u32>,
     frags: Vec<i32>,
+    pings: HashMap<usize, Ping>,
     /// Latest news of the server. Nothing can be seen before the first.
     snapshot: Option<Snapshot>,
     /// Before and after the latest command.
@@ -126,6 +127,21 @@ pub struct Scene {
     pub tints: Vec<[f32; 4]>,
 }
 
+/// How far away a player is.
+#[derive(Clone, Copy)]
+pub struct Ping {
+    pub milliseconds: u32,
+    pub is_relayed: bool,
+}
+
+pub struct Score<'a> {
+    pub player: usize,
+    pub info: &'a PlayerInfo,
+    pub frags: i32,
+    /// Nothing for whoever hosts the game.
+    pub ping: Option<Ping>,
+}
+
 /// What the status bar shows.
 pub struct Status<'a> {
     pub player: &'a PlayerView,
@@ -136,8 +152,8 @@ pub struct Status<'a> {
     pub item_times: &'a [f64; NUM_ITEMS],
     pub hurt_at: f64,
     pub ending: Option<&'a Ending>,
-    /// Number, name, colors and points, the best first.
-    pub scores: Vec<(usize, &'a PlayerInfo, i32)>,
+    /// The best first.
+    pub scores: Vec<Score<'a>>,
     /// Number of the own player.
     pub own: usize,
     pub speed: f32,
@@ -378,9 +394,14 @@ impl Game {
         let snapshot = play.snapshot.as_ref()?;
         let players = play.level.players.iter();
         let mut scores: Vec<_> = players
-            .map(|(number, info)| (*number, info, play.frags.get(*number).copied().unwrap_or(0)))
+            .map(|(player, info)| Score {
+                player: *player,
+                info,
+                frags: play.frags.get(*player).copied().unwrap_or(0),
+                ping: play.pings.get(player).copied(),
+            })
             .collect();
-        scores.sort_by_key(|&(number, _, frags)| (std::cmp::Reverse(frags), number));
+        scores.sort_by_key(|score| (std::cmp::Reverse(score.frags), score.player));
         Some(Status {
             player: &snapshot.player,
             time: play.shown,
@@ -416,6 +437,7 @@ impl Play {
                 .map(|m| library.model_flags(m))
                 .collect(),
             frags: vec![0; level.max_players + 1],
+            pings: HashMap::new(),
             snapshot: None,
             previous: blank,
             current: blank,
@@ -511,12 +533,22 @@ impl Play {
             Event::Player(player, info) => {
                 let players = &mut self.level.players;
                 players.retain(|(number, _)| *number != player);
+                if info.is_none() {
+                    self.pings.remove(&player);
+                }
                 players.extend(info.map(|info| (player, info)));
             }
             Event::Score(player, frags) => {
                 if let Some(place) = self.frags.get_mut(player) {
                     *place = frags;
                 }
+            }
+            Event::Ping(player, milliseconds, is_relayed) => {
+                let ping = Ping {
+                    milliseconds,
+                    is_relayed,
+                };
+                self.pings.insert(player, ping);
             }
             Event::Print(_)
             | Event::Center(_)

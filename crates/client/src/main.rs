@@ -30,10 +30,11 @@ use render::Renderer;
 use server::Host;
 
 use audio::Audio;
-use client::{Client, NewGame};
+use client::{Client, NewGame, Reach};
 use library::Library;
 use options::Options;
 use settings::{Button, Storage};
+use transport::Transport;
 
 fn main() -> ExitCode {
     let options = match Options::parse(std::env::args().skip(1)) {
@@ -73,25 +74,32 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     }
     let (dir, other_dir) = options.game_dirs(&basedir);
     let library = Rc::new(Library::open(&dir, Some(&other_dir))?);
-    if options.dedicated {
-        return serve(&library, options);
-    }
     let is_measured = options.benchmark || options.screenshot.is_some();
-    let audio = Rc::new(if options.silent || is_measured {
+    let audio = Rc::new(if options.silent || options.dedicated || is_measured {
         Audio::silent(Rc::clone(&library))
     } else {
         Audio::open(Rc::clone(&library))
     });
     // Tests of the picture should not depend on personal settings.
     let storage = Storage::new(Storage::default_dir().filter(|_| !is_measured));
-    let mut client = Client::new(Rc::clone(&library), audio, storage, options.port);
+    let relay = options.relay.clone();
+    let relay = relay.or_else(|| Some(storage.load_settings().relay).filter(|r| !r.is_empty()));
+    let transport = Transport::new(storage.load_identity(), relay.as_deref(), options.port)?;
+    if options.dedicated {
+        return serve(&library, options, &transport);
+    }
+    let mut client = Client::new(Rc::clone(&library), audio, storage, transport);
     if let Some(address) = &options.join {
         client.join(address)?;
     } else if let Some(map) = options.map() {
         client.start(&NewGame {
             map,
             rules: options.rules(library.is_registered),
-            is_open: options.host,
+            reach: match (options.host, options.local) {
+                (false, _) => Reach::Nobody,
+                (true, true) => Reach::LocalNetwork,
+                (true, false) => Reach::Internet,
+            },
         })?;
     }
     if options.benchmark {
@@ -104,12 +112,18 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
 }
 
 /// Runs a game for others.
-fn serve(library: &Rc<Library>, options: &Options) -> Result<(), Box<dyn Error>> {
+fn serve(
+    library: &Rc<Library>,
+    options: &Options,
+    transport: &Transport,
+) -> Result<(), Box<dyn Error>> {
     let rules = options.rules(library.is_registered);
     let map = options.map().unwrap_or_default();
     let mut host = Host::new(library.source(rules.mode)?, rules, &map)?;
-    for listener in transport::listen(options.port)? {
-        host.listen(listener);
+    let entrance = transport.listen(!options.local)?;
+    entrance.listeners.into_iter().for_each(|l| host.listen(l));
+    if let Some(door) = &entrance.door {
+        println!("invitation: {}", door.invitation());
     }
     let mut state = (String::new(), usize::MAX);
     let mut next = Instant::now();

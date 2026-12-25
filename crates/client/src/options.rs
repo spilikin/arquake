@@ -13,12 +13,16 @@ Without --map, --host or --join, the game starts with its menu.
   --map NAME           play this map alone
   --skill N            0 easy, 1 normal, 2 hard, 3 nightmare (default: 1)
 
-  --join ADDRESS       join a game on another computer
+  --join ADDRESS       join a game, by invitation or by address in the local
+                       network
   --host               let others join, together with --map
   --dedicated          only run the server, without window and own player
   --coop               play together (default for --host)
   --deathmatch         play against each other; runs qwprogs.dat from the
                        game directory if present
+  --local              keep the game off the internet, only the local network
+                       can join
+  --relay URL          use this relay server instead of the public ones
   --players N          places in the game (default: 8)
   --frags N            points that end a level of a deathmatch
   --minutes N          time that ends a level of a deathmatch
@@ -48,6 +52,8 @@ pub struct Options {
     frag_limit: u32,
     time_limit: u32,
     pub host: bool,
+    pub local: bool,
+    pub relay: Option<String>,
     pub dedicated: bool,
     pub join: Option<String>,
     pub port: Option<u16>,
@@ -74,6 +80,8 @@ impl Options {
             frag_limit: 0,
             time_limit: 0,
             host: false,
+            local: false,
+            relay: None,
             dedicated: false,
             join: None,
             port: None,
@@ -94,6 +102,8 @@ impl Options {
                 "--map" => options.map = Some(value()?),
                 "--skill" => options.skill = number(&arg, &value()?, 0, 3)?,
                 "--join" => options.join = Some(value()?),
+                "--local" => options.local = true,
+                "--relay" => options.relay = Some(value()?),
                 "--host" => options.host = true,
                 "--dedicated" => options.dedicated = true,
                 "--coop" => options.mode = Some(Mode::Coop),

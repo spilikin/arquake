@@ -29,7 +29,7 @@ pub use snapshot::{EntityState, History, Snapshot, effects};
 
 /// Client and server only talk if both have the same number. Change it with
 /// every change of the messages.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Tells whether two files are the same.
 pub fn checksum(data: &[u8]) -> u32 {

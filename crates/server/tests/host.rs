@@ -256,3 +256,69 @@ fn deathmatch_counts_frags_for_everybody() {
     }
     panic!("nobody died");
 }
+
+/// A link that claims to pass through a relay server.
+struct Relayed(Box<dyn Link>);
+
+impl Link for Relayed {
+    fn send(&mut self, packet: &[u8]) -> std::io::Result<()> {
+        self.0.send(packet)
+    }
+
+    fn receive(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.receive()
+    }
+
+    fn is_relayed(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+#[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+fn guests_on_relays_share_little_room_and_can_be_sent_away() {
+    let snapshots_with = |guests: usize| {
+        let settings = Settings {
+            max_players: 8,
+            ..DEATHMATCH
+        };
+        let mut host = Host::new(Box::new(Data::original()), settings, "dm4").unwrap();
+        let mut clients: Vec<Client> = (0..guests)
+            .map(|_| {
+                let (a, b) = pair();
+                host.connect(Box::new(Relayed(Box::new(b))));
+                Client {
+                    connection: Connection::new(Box::new(a), PlayerInfo::default(), 0.0),
+                    level: None,
+                    snapshot: None,
+                    events: Vec::new(),
+                    levels: 0,
+                }
+            })
+            .collect();
+        for i in 0..600 {
+            for client in &mut clients {
+                client.step(command(i), f64::from(i) * TICK);
+            }
+            host.tick().unwrap();
+        }
+        (host, clients)
+    };
+    let (_, few) = snapshots_with(2);
+    let (mut host, mut many) = snapshots_with(6);
+    let count = |clients: &[Client]| clients[0].snapshot.as_ref().unwrap().number;
+    assert!(count(&few) > 280, "{}", count(&few));
+    assert!((160..260).contains(&count(&many)), "{}", count(&many));
+    let is_ping = |event: &Event| matches!(event, Event::Ping(1, 0..100, true));
+    assert!(many[3].events.iter().any(is_ping));
+
+    let (ent, name) = host.guests().nth(1).unwrap();
+    assert_eq!(name, "player 2");
+    host.remove_guest(ent);
+    host.tick().unwrap();
+    let e = many[1].connection.receive(600.0 * TICK).unwrap_err();
+    assert!(e.to_string().contains("removed"));
+    assert_eq!(host.num_players(), 5);
+    many[0].step(command(0), 600.0 * TICK);
+    assert!(many[0].heard("player 2 left the game"));
+}

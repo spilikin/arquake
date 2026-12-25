@@ -3,6 +3,7 @@
 //! Layout derived from Quake's menu.c, Copyright (C) 1996-1997 Id Software,
 //! Inc.
 
+use internet::Invitation;
 use protocol::{Mode, PlayerInfo};
 use winit::keyboard::KeyCode;
 
@@ -15,7 +16,7 @@ use crate::settings::{ACTIONS, Button, Settings};
 pub const NUM_SLOTS: usize = 12;
 const NUM_HELP_PAGES: usize = 6;
 const NUM_COLORS: u8 = 14;
-const MAX_ADDRESS: usize = 40;
+const MAX_ADDRESS: usize = 100;
 const MAX_NAME: usize = 15;
 
 const WIDTH: f32 = 320.0;
@@ -24,6 +25,12 @@ const HEIGHT: f32 = 200.0;
 const LARGE_ROW: f32 = 20.0;
 /// Rows of a list that are visible at once.
 const LIST_ROWS: usize = 17;
+const HOSTING_ROWS: usize = 9;
+const PASTE_HINT: &str = if cfg!(target_os = "macos") {
+    "Command V pastes, Enter joins"
+} else {
+    "Control V pastes, Enter joins"
+};
 
 const DEATHMATCH_MAPS: [&str; 7] = ["dm1", "dm2", "dm3", "dm4", "dm5", "dm6", "e1m7"];
 const FREE_DEATHMATCH_MAPS: [&str; 4] = ["e1m1", "e1m2", "e1m5", "e1m7"];
@@ -42,6 +49,10 @@ pub enum Request {
     Save(usize),
     Join(String),
     Host(HostChoice),
+    /// Copy the invitation.
+    Invite,
+    RenewInvitation,
+    RemoveGuest(usize),
     /// The settings were changed.
     Apply,
     Quit,
@@ -54,6 +65,16 @@ pub struct HostChoice {
     pub max_players: usize,
     pub frag_limit: u32,
     pub time_limit: u32,
+    pub is_on_internet: bool,
+}
+
+/// The game that others can join.
+pub struct Hosting {
+    /// Whether friends can find it over the internet. Nothing if they are not
+    /// meant to.
+    pub is_online: Option<bool>,
+    /// Numbers and names.
+    pub guests: Vec<(usize, String)>,
 }
 
 /// What the menu needs to know.
@@ -63,6 +84,7 @@ pub struct Context<'a> {
     /// Descriptions of the saved games.
     pub slots: &'a [Option<String>],
     pub can_save: bool,
+    pub hosting: Option<Hosting>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +96,7 @@ enum Page {
     Multi,
     Join,
     Host,
+    Hosting,
     Setup,
     Options,
     Keys,
@@ -120,13 +143,29 @@ impl Menu {
         }
     }
 
-    fn rows(&self) -> usize {
+    /// Opens the page to join a game with everything filled in.
+    pub fn for_invitation(settings: &Settings, invitation: &Invitation) -> Self {
+        Self {
+            page: Page::Join,
+            path: vec![(Page::Main, 1), (Page::Multi, 0)],
+            address: invitation.to_string(),
+            ..Self::new(settings)
+        }
+    }
+
+    pub fn notify(&mut self, notice: &str) {
+        self.notice = Some(notice.into());
+    }
+
+    fn rows(&self, ctx: &Context) -> usize {
         match self.page {
             Page::Main => 5,
             Page::Single | Page::Multi => 3,
             Page::Load | Page::Save => NUM_SLOTS,
-            Page::Join | Page::Quit | Page::Help => 1,
-            Page::Host => 6,
+            Page::Join => 1 + ctx.settings.recent.len(),
+            Page::Quit | Page::Help => 1,
+            Page::Host => 7,
+            Page::Hosting => hosting_rows(ctx).len(),
             Page::Setup => 4,
             Page::Options => 10,
             Page::Keys => ACTIONS.len(),
@@ -181,7 +220,9 @@ impl Menu {
         if self.edit(button, text) {
             return None;
         }
-        let rows = self.rows();
+        let rows = self.rows(ctx);
+        // Guests can leave while the list is open.
+        self.row = self.row.min(rows - 1);
         let mut step = |by: usize| {
             self.row = (self.row + by) % rows;
             self.sounds.push(OwnSound::MenuMove);
@@ -223,6 +264,19 @@ impl Menu {
         !typed.is_empty()
     }
 
+    /// Puts a copied text into the selected field.
+    pub fn paste(&mut self, text: &str) {
+        if self.page == Page::Join {
+            self.row = 0;
+            self.address = match Invitation::find(text) {
+                Some(invitation) => invitation.to_string(),
+                None => text.trim().chars().take(MAX_ADDRESS).collect(),
+            };
+        } else {
+            self.edit(Button::MouseMiddle, Some(text));
+        }
+    }
+
     fn select(&mut self, ctx: &mut Context) -> Option<Request> {
         let pages = match self.page {
             Page::Main => &[
@@ -232,6 +286,7 @@ impl Menu {
                 Page::Help,
                 Page::Quit,
             ][..],
+            Page::Multi if ctx.hosting.is_some() => &[Page::Join, Page::Hosting, Page::Setup][..],
             Page::Multi => &[Page::Join, Page::Host, Page::Setup][..],
             Page::Single if self.row > 0 => &[Page::Single, Page::Load, Page::Save][..],
             Page::Options if self.row == 0 => &[Page::Keys][..],
@@ -252,9 +307,19 @@ impl Menu {
                 Request::Load(self.row)
             }
             Page::Save => Request::Save(self.row),
+            Page::Join if self.row > 0 => {
+                Request::Join(ctx.settings.recent.get(self.row - 1)?.1.clone())
+            }
             Page::Join if self.address.trim().is_empty() => return None,
             Page::Join => Request::Join(self.address.trim().into()),
-            Page::Host if self.row == 5 => Request::Host(self.host_choice(ctx.library)),
+            Page::Host if self.row == 6 => Request::Host(self.host_choice(ctx)),
+            Page::Hosting => match hosting_rows(ctx).swap_remove(self.row).2 {
+                Some(request) => request,
+                None => {
+                    self.open(Page::Host);
+                    return None;
+                }
+            },
             Page::Quit => Request::Quit,
             Page::Setup if self.row == 3 => return self.back(ctx),
             Page::Keys => {
@@ -279,14 +344,15 @@ impl Menu {
         }
     }
 
-    fn host_choice(&self, library: &Library) -> HostChoice {
+    fn host_choice(&self, ctx: &Context) -> HostChoice {
         let [mode, map, players, frags, time] = self.host;
         HostChoice {
             mode: [Mode::Coop, Mode::Deathmatch][mode],
-            map: self.maps(library)[map].into(),
+            map: self.maps(ctx.library)[map].into(),
             max_players: PLAYER_LIMITS[players],
             frag_limit: FRAG_LIMITS[frags],
             time_limit: TIME_LIMITS[time],
+            is_on_internet: ctx.settings.internet,
         }
     }
 
@@ -312,6 +378,7 @@ impl Menu {
                     self.host[1] = 0;
                 }
             }
+            Page::Host if row == 5 => ctx.settings.internet = !ctx.settings.internet,
             Page::Setup if row == 1 || row == 2 => {
                 let color = if row == 1 {
                     &mut self.player.shirt
@@ -376,11 +443,31 @@ impl Menu {
             }
             Page::Join => {
                 pen.title("p_multi");
-                pen.text("Address of the server", 60.0, 48, Font::Bronze);
-                pen.field(&self.address, 24.0, 64, 32, true);
-                pen.text("Enter joins, Esc goes back", 60.0, 96, Font::White);
+                pen.text("Invitation or address", 24.0, 40, Font::Bronze);
+                pen.field(&self.address, 24.0, 56, 32, self.row == 0);
+                let hint = match Invitation::find(&self.address) {
+                    Some(_) => "Enter joins your friend",
+                    None => PASTE_HINT,
+                };
+                pen.text(hint, 24.0, 72, Font::White);
+                let recent = &ctx.settings.recent;
+                if !recent.is_empty() {
+                    pen.text("Joined before", 24.0, 96, Font::Bronze);
+                }
+                for (i, (name, address)) in recent.iter().enumerate() {
+                    let place = match Invitation::find(address) {
+                        Some(_) => "internet",
+                        None => address,
+                    };
+                    let line = format!("{name:15} {place:.18}");
+                    pen.text(&line, 24.0, 112 + 8 * i as i32, Font::White);
+                }
+                if self.row > 0 {
+                    pen.cursor(8.0, 104 + 8 * self.row as i32);
+                }
             }
             Page::Host => self.draw_host(&mut pen, ctx),
+            Page::Hosting => draw_hosting(&mut pen, ctx, self.row),
             Page::Setup => self.draw_setup(&mut pen, ctx),
             Page::Options => draw_options(&mut pen, ctx.settings, self.row),
             Page::Keys => self.draw_keys(&mut pen, ctx.settings),
@@ -390,7 +477,7 @@ impl Menu {
     }
 
     fn draw_host(&self, pen: &mut Pen, ctx: &Context) {
-        let choice = self.host_choice(ctx.library);
+        let choice = self.host_choice(ctx);
         let limit = |n: u32, unit: &str| match n {
             0 => "none".into(),
             n => format!("{n} {unit}"),
@@ -405,6 +492,14 @@ impl Menu {
             ("Players", choice.max_players.to_string()),
             ("Frag limit", limit(choice.frag_limit, "frags")),
             ("Time limit", limit(choice.time_limit, "minutes")),
+            (
+                "Open to",
+                match choice.is_on_internet {
+                    true => "friends anywhere",
+                    false => "local network",
+                }
+                .into(),
+            ),
             ("Begin game", String::new()),
         ];
         pen.title("p_multi");
@@ -455,6 +550,42 @@ impl Menu {
             }
         }
     }
+}
+
+/// Labels, values and what happens. Nothing leads to the next game.
+fn hosting_rows(ctx: &Context) -> Vec<(&'static str, String, Option<Request>)> {
+    let mut rows = Vec::new();
+    let Some(hosting) = &ctx.hosting else {
+        return vec![("Another game", String::new(), None)];
+    };
+    if hosting.is_online.is_some() {
+        rows.push(("Invitation", "copy".into(), Some(Request::Invite)));
+        let renew = Some(Request::RenewInvitation);
+        rows.push(("", "replace by a new one".into(), renew));
+    }
+    for (number, name) in &hosting.guests {
+        let request = Some(Request::RemoveGuest(*number));
+        rows.push(("Remove", name.clone(), request));
+    }
+    rows.push(("Another game", String::new(), None));
+    rows
+}
+
+fn draw_hosting(pen: &mut Pen, ctx: &Context, row: usize) {
+    pen.title("p_multi");
+    let state = match ctx.hosting.as_ref().and_then(|h| h.is_online) {
+        Some(true) => "Friends can join over the internet",
+        Some(false) => "Looking for a way to the internet",
+        None => "Open to the local network",
+    };
+    pen.text(state, 24.0, 28, Font::White);
+    let rows = hosting_rows(ctx);
+    // With many guests, the list scrolls.
+    let row = row.min(rows.len() - 1);
+    let first = (row + 1).saturating_sub(HOSTING_ROWS);
+    let visible = rows.into_iter().skip(first).take(HOSTING_ROWS);
+    let visible: Vec<_> = visible.map(|(label, value, _)| (label, value)).collect();
+    pen.rows(&visible, row - first);
 }
 
 fn draw_options(pen: &mut Pen, s: &Settings, row: usize) {

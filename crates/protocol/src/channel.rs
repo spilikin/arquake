@@ -5,7 +5,7 @@ use crate::{Link, MAX_PACKET};
 
 /// Data in one piece of a message, so that two pieces and the headers fit into
 /// a packet.
-const PIECE: usize = 540;
+const PIECE: usize = 520;
 /// Pieces that may be on the way at once.
 const WINDOW: u32 = 48;
 /// Longest message that others can make us put together.

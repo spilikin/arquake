@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::rc::Rc;
 
+use internet::{Door, Invitation};
 use protocol::{ClientMessage, Mode};
 use render::{Camera, Frame, PictureData, Renderer};
 use server::{Host, SavedGame, Settings as Rules};
@@ -13,10 +14,10 @@ use crate::audio::Audio;
 use crate::game::{Change, Game, Input};
 use crate::hud;
 use crate::library::Library;
-use crate::menu::{Context, HostChoice, Menu, NUM_SLOTS, Request};
+use crate::menu::{Context, HostChoice, Hosting, Menu, NUM_SLOTS, Request};
 use crate::pictures::{CHAR, Canvas, Font};
 use crate::settings::{Action, Button, Settings, Storage};
-use crate::transport;
+use crate::transport::Transport;
 
 const FIRST_MAP: &str = "start";
 const QUICK_SAVE: &str = "quick";
@@ -31,8 +32,11 @@ pub struct Client {
     audio: Rc<Audio>,
     pub settings: Settings,
     storage: Storage,
-    /// Port for games that others can join.
-    port: Option<u16>,
+    transport: Transport,
+    /// The way in for friends, if the game is on the internet.
+    door: Option<Door>,
+    /// Whether the game is still to be announced or remembered.
+    is_new: bool,
     game: Option<Game>,
     menu: Option<Menu>,
     /// Descriptions of the saved games.
@@ -50,8 +54,15 @@ pub struct Client {
 pub struct NewGame {
     pub map: String,
     pub rules: Rules,
-    /// Whether others can join.
-    pub is_open: bool,
+    pub reach: Reach,
+}
+
+/// Who can join.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Nobody,
+    LocalNetwork,
+    Internet,
 }
 
 impl Client {
@@ -59,7 +70,7 @@ impl Client {
         library: Rc<Library>,
         audio: Rc<Audio>,
         storage: Storage,
-        port: Option<u16>,
+        transport: Transport,
     ) -> Self {
         let settings = storage.load_settings();
         audio.set_volume(settings.volume, settings.music);
@@ -69,7 +80,9 @@ impl Client {
             audio,
             settings,
             storage,
-            port,
+            transport,
+            door: None,
+            is_new: false,
             game: None,
             slots: Vec::new(),
             chat: None,
@@ -101,12 +114,16 @@ impl Client {
     pub fn start(&mut self, new: &NewGame) -> Result<(), Box<dyn Error>> {
         let source = self.library.source(new.rules.mode)?;
         let mut host = Host::new(source, new.rules.clone(), &new.map)?;
-        if new.is_open {
-            for listener in transport::listen(self.port)? {
-                host.listen(listener);
-            }
+        let mut door = None;
+        if new.reach != Reach::Nobody {
+            // An older game that is open still occupies the entrances.
+            self.replace_game(None);
+            let entrance = self.transport.listen(new.reach == Reach::Internet)?;
+            entrance.listeners.into_iter().for_each(|l| host.listen(l));
+            door = entrance.door;
         }
         self.play(host);
+        self.door = door;
         Ok(())
     }
 
@@ -117,7 +134,10 @@ impl Client {
     }
 
     pub fn join(&mut self, address: &str) -> Result<(), Box<dyn Error>> {
-        let link = transport::connect(address).map_err(|e| format!("{address}: {e}"))?;
+        let link = self
+            .transport
+            .connect(address)
+            .map_err(|e| format!("{address}: {e}"))?;
         let (library, audio) = (Rc::clone(&self.library), Rc::clone(&self.audio));
         let info = self.settings.player.clone();
         self.settings.address = address.into();
@@ -127,6 +147,8 @@ impl Client {
     }
 
     fn replace_game(&mut self, game: Option<Game>) {
+        self.door = None;
+        self.is_new = true;
         if let Some(mut old) = std::mem::replace(&mut self.game, game) {
             old.leave();
             self.is_stale = true;
@@ -165,6 +187,76 @@ impl Client {
         let host = Host::resume(self.library.source(Mode::Single)?, &saved)?;
         self.play(host);
         Ok(())
+    }
+
+    /// Somebody opened an invitation outside of the game.
+    pub fn open_invitation(&mut self, link: &str) {
+        let Some(invitation) = Invitation::find(link) else {
+            let text = wrap("This invitation is damaged. Copy the whole link.", 34);
+            self.menu = Some(Menu::with_notice(&self.settings, text));
+            return;
+        };
+        if self.game.is_some() {
+            // Any web page can open links, so do not end a game unasked.
+            self.open_menu();
+            self.menu = Some(Menu::for_invitation(&self.settings, &invitation));
+        } else if let Err(e) = self.join(&invitation.to_string()) {
+            self.fail(&*e);
+        }
+    }
+
+    /// Puts the invitation where other programs can get it.
+    fn invite(&self) -> Result<(), Box<dyn Error>> {
+        let door = self.door.as_ref();
+        let door = door.ok_or("this game is not open to friends on the internet")?;
+        let invitation = door.invitation().to_string();
+        arboard::Clipboard::new()?.set_text(invitation)?;
+        Ok(())
+    }
+
+    /// Inserts what another program has copied.
+    pub fn paste(&mut self) {
+        let text = arboard::Clipboard::new().and_then(|mut c| c.get_text());
+        let Ok(text) = text else {
+            return;
+        };
+        if let Some(menu) = &mut self.menu {
+            menu.paste(&text);
+        } else if self.chat.is_some() {
+            self.press_in_chat(Button::MouseMiddle, Some(&text));
+        }
+    }
+
+    fn hosting(&mut self) -> Option<Hosting> {
+        let host = self.game.as_mut()?.host_mut()?;
+        if host.mode() == Mode::Single {
+            return None;
+        }
+        let guests = host.guests().map(|(ent, name)| (ent, name.into()));
+        Some(Hosting {
+            is_online: self.door.as_ref().map(Door::is_online),
+            guests: guests.collect(),
+        })
+    }
+
+    /// Says how friends can join, or remembers where one was a guest.
+    fn welcome(&mut self) {
+        let Some(game) = &self.game else {
+            return;
+        };
+        if game.is_remote() {
+            if let Some((level, _)) = game.level() {
+                let address = self.settings.address.clone();
+                self.settings.remember(&level.host, &address);
+                self.storage.save_settings(&self.settings);
+            }
+        } else if self.door.is_some() {
+            let button = self.settings.buttons(Action::Invite).next();
+            self.print(&match button {
+                Some(button) => format!("Press {} to copy an invitation", button.label()),
+                None => "The menu has an invitation for friends".into(),
+            });
+        }
     }
 
     fn describe_slots(&mut self) {
@@ -232,6 +324,7 @@ impl Client {
 
     fn press_in_menu(&mut self, button: Button, text: Option<&str>) {
         let can_save = self.game.as_ref().is_some_and(Game::is_single);
+        let hosting = self.hosting();
         let Some(menu) = &mut self.menu else {
             return;
         };
@@ -240,6 +333,7 @@ impl Client {
             settings: &mut self.settings,
             slots: &self.slots,
             can_save,
+            hosting,
         };
         let request = menu.press(button, text, &mut context);
         for sound in menu.sounds.drain(..) {
@@ -274,7 +368,7 @@ impl Client {
                         registered: is_registered,
                         ..Rules::default()
                     },
-                    is_open: false,
+                    reach: Reach::Nobody,
                 })?;
             }
             Request::Load(slot) => self.load(&slot_name(slot))?,
@@ -290,6 +384,7 @@ impl Client {
                 max_players,
                 frag_limit,
                 time_limit,
+                is_on_internet,
             }) => {
                 let rules = Rules {
                     mode,
@@ -299,11 +394,30 @@ impl Client {
                     registered: self.library.is_registered,
                     ..Rules::default()
                 };
-                self.start(&NewGame {
-                    map,
-                    rules,
-                    is_open: true,
-                })?;
+                let reach = match is_on_internet {
+                    true => Reach::Internet,
+                    false => Reach::LocalNetwork,
+                };
+                self.start(&NewGame { map, rules, reach })?;
+            }
+            Request::Invite => {
+                self.invite()?;
+                if let Some(menu) = &mut self.menu {
+                    menu.notify("The invitation is copied.\nPaste it into a message.");
+                }
+            }
+            Request::RenewInvitation => {
+                self.transport.identity.renew();
+                self.storage.save_identity(&self.transport.identity);
+                if let (Some(door), Some(menu)) = (&self.door, &mut self.menu) {
+                    door.change(&self.transport.identity);
+                    menu.notify("Old invitations are now useless.\nWho plays already can stay.");
+                }
+            }
+            Request::RemoveGuest(ent) => {
+                if let Some(host) = self.game.as_mut().and_then(Game::host_mut) {
+                    host.remove_guest(ent);
+                }
             }
             Request::Apply => {
                 self.storage.save_settings(&self.settings);
@@ -351,6 +465,10 @@ impl Client {
             Action::PreviousWeapon => game.select(PREVIOUS_WEAPON),
             Action::Chat if !is_single => self.chat = Some(String::new()),
             Action::Speed => self.settings.show_speed = !self.settings.show_speed,
+            Action::Invite => {
+                let result = self.invite();
+                self.attempt("Invitation copied, send it to a friend", result);
+            }
             Action::QuickSave => {
                 let result = self.save(QUICK_SAVE);
                 self.attempt("Game saved", result);
@@ -445,11 +563,15 @@ impl Client {
             return Ok(false);
         }
         let changes = game.take_changes();
+        let is_new = std::mem::take(&mut self.is_new);
         for change in &changes {
             match change {
                 Change::Level => {
                     if let Some((level, map)) = game.level() {
                         self.library.show(level, map, renderer)?;
+                        if is_new {
+                            self.welcome();
+                        }
                         // Models that were added since are part of the level.
                         return Ok(true);
                     }
@@ -502,13 +624,18 @@ impl Client {
                 if game.is_some() {
                     canvas.picture_centered("loading", (canvas.height / 2.0).floor() - 24.0);
                     if game.as_ref().is_some_and(Game::is_remote) {
-                        let text = format!("connecting to {}", self.settings.address);
+                        let address = &self.settings.address;
+                        let text = match Invitation::find(address) {
+                            Some(_) => "connecting to your friend".into(),
+                            None => format!("connecting to {address}"),
+                        };
                         let y = (canvas.height / 2.0).floor() + 16.0;
                         canvas.text_centered(&text, y, Font::White);
                     }
                 }
             }
         }
+        let hosting = self.menu.is_some().then(|| self.hosting()).flatten();
         if let Some(menu) = &self.menu {
             if self.game.is_some() {
                 canvas.tint([0.0, 0.0, 0.0, 0.5]);
@@ -518,6 +645,7 @@ impl Client {
                 settings: &mut self.settings,
                 slots: &self.slots,
                 can_save: false,
+                hosting,
             };
             menu.draw(&mut canvas, &context, self.time);
         }
@@ -581,7 +709,7 @@ mod tests {
         );
         let library = Rc::new(Library::open(&data.join("id1"), None).unwrap());
         let audio = Rc::new(Audio::silent(Rc::clone(&library)));
-        Client::new(library, audio, Storage::new(dir), None)
+        Client::new(library, audio, Storage::new(dir), Transport::isolated())
     }
 
     fn play(map: &str) -> Client {
@@ -589,7 +717,7 @@ mod tests {
         let new = NewGame {
             map: map.into(),
             rules: Rules::default(),
-            is_open: false,
+            reach: Reach::Nobody,
         };
         client.start(&new).unwrap();
         run(&mut client, 5, FRAME);
@@ -677,7 +805,7 @@ mod tests {
         let new = NewGame {
             map: "e1m1".into(),
             rules: Rules::default(),
-            is_open: false,
+            reach: Reach::Nobody,
         };
         client.start(&new).unwrap();
         run(&mut client, 5, FRAME);
@@ -726,6 +854,65 @@ mod tests {
             client.press_in_menu(Button::Key(key), None);
             client.frame(FRAME, SIZE);
         }
+    }
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn an_open_game_offers_invitations() {
+        let mut client = client(None);
+        client
+            .start(&NewGame {
+                map: "dm4".into(),
+                rules: Rules {
+                    mode: Mode::Deathmatch,
+                    max_players: 4,
+                    ..Rules::default()
+                },
+                reach: Reach::Internet,
+            })
+            .unwrap();
+        run(&mut client, 5, FRAME);
+        let old = client.door.as_ref().unwrap().invitation();
+        tap(&mut client, Escape);
+        for key in [ArrowDown, Enter, ArrowDown, Enter, ArrowDown, Enter] {
+            tap(&mut client, key);
+        }
+        client.frame(FRAME, SIZE);
+        let renewed = client.door.as_ref().unwrap().invitation();
+        assert_ne!(renewed, old);
+        assert_eq!(renewed, client.transport.identity.invitation());
+
+        // Another game takes the place of the first, although both are open.
+        client
+            .fulfil(Request::Host(HostChoice {
+                mode: Mode::Coop,
+                map: "e1m1".into(),
+                max_players: 2,
+                frag_limit: 0,
+                time_limit: 0,
+                is_on_internet: false,
+            }))
+            .unwrap();
+        run(&mut client, 5, FRAME);
+        assert_eq!(client.game().unwrap().level().unwrap().0.map, "e1m1");
+        assert!(client.invite().is_err());
+    }
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn opened_invitations_do_not_end_a_game_unasked() {
+        let link = internet::Identity::generate().invitation().to_string();
+        let mut client = play("e1m1");
+        client.open_invitation(&link);
+        client.frame(FRAME, SIZE);
+        assert!(client.game().unwrap().is_single());
+        tap(&mut client, Enter);
+        assert!(client.game().unwrap().is_remote());
+        client.replace_game(None);
+        client.open_invitation(&link);
+        assert!(client.game().unwrap().is_remote());
+        client.open_invitation("arquake://join/nonsense");
+        assert!(client.menu.is_some());
     }
 
     #[test]

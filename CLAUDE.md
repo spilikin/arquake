@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 arquake is a modern port of the Quake engine to Rust. It is optimized for Apple Silicon and targets macOS first. Player movement must reproduce the original QuakeWorld physics, including air steering.
 
-**Status:** single player, coop and deathmatch run on the original QuakeC code, with sound, effects, menus, saved games and play over the local network. There is no internet transport yet.
+**Status:** single player, coop and deathmatch run on the original QuakeC code, with sound, effects, menus, saved games and play over the local network and the internet.
 
 ## Commands
 
@@ -31,6 +31,7 @@ cargo fmt
 - `crates/formats`: pak, wad, palette, BSP 29 and BSP2, `.lit` colored light, entity text. All offsets and indices are checked while loading, so users of a loaded `Bsp` can index freely. Its hulls plug directly into `pmove`.
 - `crates/progs`: loads and interprets QuakeC programs. Knows nothing about the game. `Vm::run` returns `Step::Engine(function)` when the program calls the engine; the caller does the work and runs on, so engine functions can call QuakeC again.
 - `crates/protocol`: everything between server and clients. `Link` and `Listener` are the transport, `Channel` adds reliable messages, `Connection` is the client's end, `History` compresses snapshots against the last confirmed one. Types get their format from the `wire_struct!` and `wire_enum!` macros. Raise `VERSION` when a format changes.
+- `crates/internet`: the transport over the internet, with iroh. Everything async stays in its threads. `Invitation` is the link that friends get: the lasting key of the host and a pass that can be renewed. The tests run a relay and a directory on this computer.
 - `crates/server`: entities, physics, monster movement, the engine functions of QuakeC and the players. `Server` is one level: `queue` hands in a player command, `tick` advances the world. `Host` runs levels for everybody who is connected. `SavedGame` holds the whole state of a level. `tests/maps.rs` runs every map with every available program, `tests/play.rs` plays (doors, lifts, combat, exits), `tests/host.rs` plays through good and bad connections.
 - `crates/sound`: `Mixer` computes what is heard and knows no hardware, `Output` plays it in the thread of the sound system. `Music` decodes MP3 and Ogg Vorbis in a thread of its own.
 - `crates/render`: wgpu renderer. Works in a window or offscreen. Each map is one vertex buffer. The indices of its moving parts are fixed, those of the world are rebuilt when the camera enters another BSP leaf. Everything drawn has an entry in one instance buffer; entry 0 is the world. Status bar, menus and text are `Quad`s from one picture atlas.
@@ -40,7 +41,11 @@ cargo fmt
 
 Single player uses the same path as network play, over a link in memory. The host ticks every 13 ms and runs the commands of each player at that player's place among the entities. With one local player, that is exactly one command per tick. Nobody can run commands faster than time passes, except to catch up with 250 ms.
 
-**Transport.** The game only needs a `Link` that carries datagrams up to 1200 bytes, which may get lost, repeated or overtake each other. Encryption and identity are up to the link. The UDP link in `protocol/src/udp.rs` is for local networks. To add another transport, implement `Link` and `Listener` and add them to `crates/client/src/transport.rs`, the only place that names one. `memory::BadLink` simulates bad connections for tests.
+**Transport.** The game only needs a `Link` that carries datagrams up to 1100 bytes, which may get lost, repeated or overtake each other. Encryption and identity are up to the link. `crates/internet` is for friends, the UDP link in `protocol/src/udp.rs` for local networks. To add another transport, implement `Link` and `Listener` and add them to `crates/client/src/transport.rs`, the only place that names one. `memory::BadLink` simulates bad connections for tests.
+
+**Relays.** If networks allow no direct path, iroh sends through a relay server. The public ones let about 30 KB per second pass for a host, measured in December 2026. Above that, packets arrive seconds late. A player needs 5 to 9 KB per second, so the host sends fewer snapshots when more than three are relayed.
+
+Tests must not use the public servers: `Transport::isolated` and `Network::custom` avoid them.
 
 Everything that arrives from the other side can be hostile: decode it with `Wire`, which checks lengths, and clean names and texts before use.
 
@@ -52,7 +57,7 @@ The single player program contains movement code of its own: jumping, friction i
 
 ## Conventions
 
-Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for the Quake folder, which it links as `gamedata` next to the settings.
+Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for the Quake folder, which it links as `gamedata` next to the settings. Opened `arquake://` links arrive there as Apple events.
 
 Movement runs in fixed 13 ms commands, because the result depends on command length. Rendering interpolates between the last two positions. The view angles are applied every frame.
 

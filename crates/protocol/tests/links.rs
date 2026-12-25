@@ -53,7 +53,7 @@ fn messages_survive_a_terrible_link() {
         }
         assert!(!to.has_timed_out(now));
         if reliable == COUNT {
-            assert!(newest > Some(1000), "{newest:?}");
+            assert!(newest > Some(step - 40), "{newest:?} in step {step}");
             return;
         }
     }

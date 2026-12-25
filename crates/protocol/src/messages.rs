@@ -60,6 +60,8 @@ wire_enum!(Mode { 0 => Single, 1 => Coop, 2 => Deathmatch });
 pub struct Level {
     /// Counts up with every level, so that late packets can be recognized.
     pub number: u32,
+    /// Who runs the game.
+    pub host: String,
     pub map: String,
     /// Of the map file, because prediction needs the same map on both sides.
     pub checksum: u32,
@@ -81,6 +83,7 @@ pub struct Level {
 
 wire_struct!(Level {
     number,
+    host,
     map,
     checksum,
     mode,
@@ -200,6 +203,9 @@ pub enum Event {
     Player(usize, Option<PlayerInfo>),
     Score(usize, i32),
     Chat(String),
+    /// Milliseconds to a player and back, and whether a server in between
+    /// passes on the packets.
+    Ping(usize, u32, bool),
 }
 
 wire_enum!(Event {
@@ -217,6 +223,7 @@ wire_enum!(Event {
     11 => Player(player, info),
     12 => Score(player, frags),
     13 => Chat(text),
+    14 => Ping(player, milliseconds, is_relayed),
 });
 
 /// Something short that may get lost.
