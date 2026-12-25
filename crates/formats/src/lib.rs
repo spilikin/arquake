@@ -5,11 +5,14 @@
 //!
 //! Layouts follow QuakeWorld, Copyright (C) 1996-1997 Id Software, Inc.
 
+pub mod bsp;
+pub mod entities;
 mod error;
 mod pak;
 mod palette;
 mod reader;
 
+pub use bsp::Bsp;
 pub use error::{Error, Result};
 pub use pak::GameFiles;
 pub use palette::Palette;
