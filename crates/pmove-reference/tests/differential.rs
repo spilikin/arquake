@@ -11,37 +11,18 @@ fn matches_original() {}
 mod common;
 
 #[cfg(have_reference)]
+mod support;
+
+#[cfg(have_reference)]
 mod differential {
     use super::common::{Brush, World};
+    use super::support::{CWorld, Rng, step_both};
     use pmove::*;
     use pmove_reference as c;
 
     const WORLDS: u64 = 300;
     const RUNS_PER_WORLD: u32 = 10;
     const COMMANDS_PER_RUN: u32 = 400;
-
-    struct Rng(u64);
-
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 32
-        }
-        fn chance(&mut self, percent: u64) -> bool {
-            self.next() % 100 < percent
-        }
-        fn range(&mut self, min: f32, max: f32) -> f32 {
-            min + (max - min) * (self.next() as f64 / u32::MAX as f64) as f32
-        }
-        fn pick<T: Copy>(&mut self, items: &[T]) -> T {
-            items[self.next() as usize % items.len()]
-        }
-        fn vec3(&mut self, extent: f32) -> Vec3 {
-            Vec3(std::array::from_fn(|_| self.range(-extent, extent)))
-        }
-    }
 
     fn random_world(rng: &mut Rng, center: Vec3) -> World {
         let mut brushes = vec![
@@ -91,47 +72,6 @@ mod differential {
         }
         let brushes: Vec<_> = brushes.into_iter().map(|b| b.moved_by(center)).collect();
         World::new(&brushes)
-    }
-
-    struct CWorld {
-        planes: Vec<c::Plane>,
-        nodes: [Vec<c::ClipNode>; 2],
-    }
-
-    impl CWorld {
-        fn new(world: &World) -> Self {
-            let nodes = |nodes: &[ClipNode]| {
-                nodes
-                    .iter()
-                    .map(|n| c::ClipNode {
-                        plane: n.plane as i32,
-                        children: n.children.map(|child| child.try_into().unwrap()),
-                    })
-                    .collect()
-            };
-            Self {
-                planes: world
-                    .planes
-                    .iter()
-                    .map(|p| c::Plane {
-                        normal: p.normal.0,
-                        dist: p.dist,
-                        kind: p.axis.unwrap_or(3),
-                        signbits: 0,
-                        pad: [0; 2],
-                    })
-                    .collect(),
-                nodes: [nodes(&world.point_nodes), nodes(&world.player_nodes)],
-            }
-        }
-
-        fn shape(&self) -> c::Shape<'_> {
-            c::Shape::Bsp(self.nodes.each_ref().map(|nodes| c::Hull {
-                nodes,
-                planes: &self.planes,
-                first_node: 0,
-            }))
-        }
     }
 
     fn random_vars(rng: &mut Rng) -> MoveVars {
@@ -207,12 +147,12 @@ mod differential {
             Vec3::ZERO
         };
         let world = random_world(&mut rng, center);
-        let c_world = CWorld::new(&world);
+        let c_world = CWorld::new(world.hulls());
         let platform = World::new(
             &[Brush::solid_box([-64.0, -64.0, -16.0], [64.0, 64.0, 16.0])
                 .cut([0.5, 0.2, 1.0], [0.0, 0.0, 14.0])],
         );
-        let c_platform = CWorld::new(&platform);
+        let c_platform = CWorld::new(platform.hulls());
 
         for run in 0..RUNS_PER_WORLD {
             let vars = random_vars(&mut rng);
@@ -322,49 +262,6 @@ mod differential {
         }
     }
 
-    fn step_both(
-        state: &mut PlayerState,
-        cmd: &UserCmd,
-        vars: &MoveVars,
-        scene: &Scene,
-        c_ents: &[c::PhysEnt],
-        place: impl Fn() -> String,
-    ) -> MoveResult {
-        let before = *state;
-        let mut c_state = to_c(&before);
-        let result = player_move(state, cmd, vars, scene);
-        let c_result = c::player_move(
-            &mut c_state,
-            &c::Cmd {
-                msec: cmd.msec.into(),
-                angles: cmd.angles.0,
-                forward_move: cmd.forward_move.into(),
-                side_move: cmd.side_move.into(),
-                up_move: cmd.up_move.into(),
-                buttons: cmd.buttons.into(),
-            },
-            &c_vars(vars),
-            c_ents,
-        );
-
-        let touches: Vec<i32> = result.touches.iter().map(|&t| c_index(Some(t))).collect();
-        let same = bits(&to_c(state)) == bits(&c_state)
-            && c_index(result.ground) == c_result.ground
-            && i32::from(result.water_level) == c_result.water_level
-            && result.water_type.0 == c_result.water_type
-            && touches == c_result.touch_index[..c_result.num_touch as usize];
-        assert!(
-            same,
-            "{}\n\
-         before: {before:?}\n{cmd:?}\n{vars:?}\n\
-         rust: {state:?} {result:?}\n\
-         c:    {c_state:?} {c_result:?}",
-            place()
-        );
-
-        result
-    }
-
     /// Clip trees with no geometric order. They put solid corners within an
     /// epsilon of other planes, which brush worlds almost never do.
     fn random_tree(rng: &mut Rng, extent: f32) -> World {
@@ -411,7 +308,7 @@ mod differential {
                 Rng(0xA076_1D64_78BD_642F ^ (tree + 1u64).wrapping_mul(0xD134_2543_DE82_EF95));
             let extent = rng.pick(&[2.0, 2.0, 6.0, 60.0]);
             let world = random_tree(&mut rng, extent);
-            let c_world = CWorld::new(&world);
+            let c_world = CWorld::new(world.hulls());
             let scene = Scene {
                 world: world.hulls(),
                 ents: &[],
@@ -433,49 +330,6 @@ mod differential {
                     format!("tree {tree} command {tick}")
                 });
             }
-        }
-    }
-
-    fn to_c(state: &PlayerState) -> c::State {
-        c::State {
-            origin: state.origin.0,
-            angles: state.angles.0,
-            velocity: state.velocity.0,
-            old_buttons: state.old_buttons.into(),
-            water_jump_time: state.water_jump_time,
-            dead: state.dead.into(),
-            spectator: state.spectator.into(),
-        }
-    }
-
-    fn bits(s: &c::State) -> ([[u32; 3]; 3], u32, i32) {
-        (
-            [s.origin, s.angles, s.velocity].map(|v| v.map(f32::to_bits)),
-            s.water_jump_time.to_bits(),
-            s.old_buttons,
-        )
-    }
-
-    fn c_index(contact: Option<Contact>) -> i32 {
-        match contact {
-            None => -1,
-            Some(Contact::World) => 0,
-            Some(Contact::Entity(i)) => i as i32 + 1,
-        }
-    }
-
-    fn c_vars(v: &MoveVars) -> c::MoveVars {
-        c::MoveVars {
-            gravity: v.gravity,
-            stop_speed: v.stop_speed,
-            max_speed: v.max_speed,
-            spectator_max_speed: v.spectator_max_speed,
-            accelerate: v.accelerate,
-            air_accelerate: v.air_accelerate,
-            water_accelerate: v.water_accelerate,
-            friction: v.friction,
-            water_friction: v.water_friction,
-            ent_gravity: v.ent_gravity,
         }
     }
 }

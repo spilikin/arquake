@@ -10,4 +10,5 @@ publish.workspace = true
 cc = "1"
 
 [dev-dependencies]
+formats.workspace = true
 pmove.workspace = true
