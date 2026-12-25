@@ -14,6 +14,20 @@ use formats::{Bsp, GameFiles, Palette};
 use game::Game;
 use level::Level;
 use options::Options;
+use render::Renderer;
+
+/// Everything the renderer needs besides the map.
+struct Assets {
+    palette: Palette,
+    font: Vec<u8>,
+}
+
+impl Assets {
+    fn load(&self, renderer: &mut Renderer, level: &Level) -> Result<(), render::Error> {
+        renderer.load_font(&self.font, &self.palette)?;
+        renderer.load_map(&level.bsp, &self.palette, &level.visible_models())
+    }
+}
 
 fn main() -> ExitCode {
     let options = match Options::parse(std::env::args().skip(1)) {
@@ -42,10 +56,15 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let palette = Palette::parse(&files.read("gfx/palette.lmp")?)?;
     let bsp = load_map(&files, &options.map)?;
     let level = Level::new(bsp);
+    let wad = files.read("gfx.wad")?;
+    let assets = Assets {
+        palette,
+        font: formats::wad_lump(&wad, "conchars")?.to_vec(),
+    };
 
     match &options.screenshot {
-        Some(path) => screenshot(path, &level, &palette, options),
-        None => app::run(Game::new(level), palette, options),
+        Some(path) => screenshot(path, &level, &assets, options),
+        None => app::run(Game::new(level), assets, options),
     }
 }
 
@@ -64,12 +83,12 @@ fn load_map(files: &GameFiles, map: &str) -> Result<Bsp, Box<dyn Error>> {
 fn screenshot(
     path: &Path,
     level: &Level,
-    palette: &Palette,
+    assets: &Assets,
     options: &Options,
 ) -> Result<(), Box<dyn Error>> {
     const SIZE: [u32; 2] = [1440, 900];
-    let mut renderer = render::Renderer::offscreen(SIZE)?;
-    renderer.load_map(&level.bsp, palette, &level.visible_models())?;
+    let mut renderer = Renderer::offscreen(SIZE)?;
+    assets.load(&mut renderer, level)?;
     let time = 1.0;
     renderer.draw(
         &level.bsp,
@@ -77,6 +96,7 @@ fn screenshot(
             camera: options.camera(level),
             time,
             light_styles: level.light_styles(time),
+            text: level.title().into(),
         },
     )?;
     let mut encoder = png::Encoder::new(File::create(path)?, SIZE[0], SIZE[1]);

@@ -30,6 +30,8 @@ pub struct Input {
 
 pub struct Game {
     pub level: Level,
+    /// Shows the horizontal speed, to practice strafe jumping.
+    pub show_speed: bool,
     player: PlayerState,
     previous_origin: Vec3,
     on_ground: bool,
@@ -44,6 +46,7 @@ impl Game {
     pub fn new(level: Level) -> Self {
         let mut game = Self {
             level,
+            show_speed: true,
             player: PlayerState::default(),
             previous_origin: Vec3::ZERO,
             on_ground: false,
@@ -100,7 +103,16 @@ impl Game {
             camera: self.view.update(&motion, self.angles, frame_time),
             time: self.time,
             light_styles: self.level.light_styles(self.time),
+            text: if self.show_speed {
+                format!("{:.0}", self.speed())
+            } else {
+                String::new()
+            },
         }
+    }
+
+    fn speed(&self) -> f32 {
+        self.player.velocity[0].hypot(self.player.velocity[1])
     }
 
     fn run_command(&mut self, input: Input) {
@@ -129,5 +141,87 @@ impl Game {
         if self.level.is_below(self.player.origin) {
             self.respawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e1m1() -> Game {
+        let dir = std::env::var_os("ARQUAKE_DATA").map_or_else(
+            || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata"),
+            Into::into,
+        );
+        let files = formats::GameFiles::open(dir.join("id1")).unwrap();
+        let bsp = formats::Bsp::parse(&files.read("maps/e1m1.bsp").unwrap(), None).unwrap();
+        Game::new(Level::new(bsp))
+    }
+
+    const FORWARD: Input = Input {
+        forward: true,
+        back: false,
+        left: false,
+        right: false,
+        jump: false,
+        sink: false,
+    };
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn display_rate_does_not_change_movement() {
+        let end = |rate: u32| {
+            let mut game = e1m1();
+            for _ in 0..rate {
+                game.advance(1.0 / f64::from(rate), FORWARD);
+            }
+            // A command more or less may fit in, depending on rounding.
+            game.player.origin[1]
+        };
+        let start = e1m1().player.origin[1];
+        assert!((end(60) - start).abs() > 200.0);
+        assert!((end(60) - end(144)).abs() < 5.0);
+        assert!((end(60) - end(30)).abs() < 5.0);
+    }
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn running_reaches_full_speed_and_respawn_resets() {
+        let mut game = e1m1();
+        let start = game.player.origin;
+        // The floor is level this far, then steps lead down.
+        for _ in 0..12 {
+            game.advance(1.0 / 60.0, FORWARD);
+        }
+        assert!(game.on_ground);
+        assert!((game.speed() - 320.0).abs() < 1.0, "{}", game.speed());
+        game.respawn();
+        assert_eq!(game.player.origin, start);
+        assert_eq!(game.speed(), 0.0);
+    }
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn doors_are_solid_and_flying_ignores_walls() {
+        let mut game = e1m1();
+        let door = game
+            .level
+            .bsp
+            .entities
+            .iter()
+            .find(|e| e.class() == "func_door")
+            .and_then(|e| e.get("model")?.strip_prefix('*')?.parse::<usize>().ok())
+            .unwrap();
+        let bounds = &game.level.bsp.models[door];
+        let center = (Vec3(bounds.mins) + Vec3(bounds.maxs)) * 0.5;
+        assert!(!game.level.solids_near(center).is_empty());
+
+        let start = game.player.origin;
+        game.toggle_flying();
+        for _ in 0..600 {
+            game.advance(1.0 / 60.0, FORWARD);
+        }
+        let flown = (game.player.origin - start).length();
+        assert!(flown > 3000.0, "flying should pass through walls: {flown}");
     }
 }

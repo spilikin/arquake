@@ -41,6 +41,18 @@ impl Image {
         [layer(texture.width - half), layer(0)]
     }
 
+    /// Color 0 is the transparent background.
+    pub fn font(texels: &[u8], width: u32, palette: &Palette) -> Self {
+        let pixels = texels.iter().map(|&index| {
+            let [r, g, b] = palette.rgb(index);
+            [r, g, b, 255 * (index != 0) as u8]
+        });
+        Self {
+            size: [width, texels.len() as u32 / width],
+            pixels: pixels.collect(),
+        }
+    }
+
     pub fn missing() -> Self {
         let pixels = (0..256).map(|i| {
             let dark = (i / 8 + i / 128) % 2 == 0;

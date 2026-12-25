@@ -18,7 +18,7 @@ usage: arquake [options]
   --angles PITCH,YAW   camera for the screenshot
 
 keys: WASD move, mouse look, Space jump, C sink, F fly, R restart,
-      F11 fullscreen, Esc quit";
+      V speed display, F11 fullscreen, Esc quit";
 
 pub struct Options {
     basedir: PathBuf,

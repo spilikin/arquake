@@ -71,3 +71,37 @@ fn roll(angles: Vec3, velocity: Vec3) -> f32 {
     let side = velocity.dot(right);
     (side.abs() / ROLL_SPEED).min(1.0) * ROLL_ANGLE * side.signum()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn standing(z: f32) -> Motion {
+        Motion {
+            origin: Vec3::new(0.0, 0.0, z),
+            velocity: Vec3::ZERO,
+            on_ground: true,
+            flying: false,
+        }
+    }
+
+    #[test]
+    fn steps_up_are_smooth_and_drops_are_instant() {
+        let mut view = View::default();
+        let mut height = |z| view.update(&standing(z), Vec3::ZERO, 0.01).position[2];
+        height(0.0);
+        assert_eq!(height(8.0), VIEW_HEIGHT + 0.8);
+        for _ in 0..20 {
+            height(8.0);
+        }
+        assert_eq!(height(8.0), VIEW_HEIGHT + 8.0);
+        assert_eq!(height(0.0), VIEW_HEIGHT);
+    }
+
+    #[test]
+    fn leans_into_strafes() {
+        let right = Vec3::new(0.0, -400.0, 0.0);
+        assert!((roll(Vec3::ZERO, right) - ROLL_ANGLE).abs() < 1e-3);
+        assert!((roll(Vec3::ZERO, right * -0.25) + ROLL_ANGLE / 2.0).abs() < 1e-3);
+    }
+}

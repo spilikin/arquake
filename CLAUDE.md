@@ -6,25 +6,38 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 arquake is a modern port of the Quake engine to Rust. It is optimized for Apple Silicon and targets macOS first. Player movement must reproduce the original QuakeWorld physics, including air steering.
 
-**Status:** only player movement is ported. Renderer API and further dependencies are undecided.
+**Status:** you can run through real maps. There is no server, QuakeC, networking, sound, models or menus yet, so doors and lifts stay where they start.
 
 ## Commands
 
 ```sh
-cargo test --workspace                       # everything, about 15 s
-cargo test -p pmove                          # movement behavior tests only, fast
-cargo test -p pmove steps_up                 # a single test, by name
-cargo test -p pmove-reference -- --nocapture # port against original C, prints coverage
+cargo run --release                              # e1m1 from gamedata/, see --help for options
+cargo run --release -- --map start --screenshot out.png   # check rendering without a window
+cargo test --workspace                           # about 15 s, skips tests that need game data
+cargo test --workspace -- --include-ignored      # also the tests on real maps
+cargo test -p pmove steps_up                     # a single test, by name
+cargo run --release -p render --example frame_time -- gamedata/rerelease/id1 e1m1
 cargo clippy --workspace --all-targets
 cargo fmt
 ```
 
 ## Crates
 
-- `crates/pmove`: the movement code used by both server and client prediction. No dependencies and no global state. `player_move` takes the player state, one command, the physics parameters and the nearby solids.
-- `crates/pmove-reference`: test only. Compiles the original `pmove.c` from `Quake/` and checks that the port gives bit-identical results on random input. Without `Quake/` it builds empty and the tests show as ignored, so run it with the checkout present after any change to `pmove`.
+- `crates/pmove`: the movement code used by both server and client prediction. No dependencies and no global state. `player_move` takes the player state, one command, the physics parameters and the nearby solids. It does not split commands over 50 ms. Callers must do it, because the server runs QuakeC between the halves.
+- `crates/pmove-reference`: test only. Compiles the original `pmove.c` from `Quake/` and checks that the port gives bit-identical results on random input and on real maps. Without `Quake/` it builds empty, so run it with the checkout present after any change to `pmove`.
+- `crates/formats`: pak, wad, palette, BSP 29 and BSP2, `.lit` colored light, entity text. All offsets and indices are checked while loading, so users of a loaded `Bsp` can index freely. Its hulls plug directly into `pmove`.
+- `crates/render`: wgpu renderer. Works in a window or offscreen. The whole map is one vertex buffer; the index buffer is rebuilt when the camera enters another BSP leaf.
+- `crates/client`: the `arquake` binary. `game.rs` is independent of window and renderer setup. `level.rs` places doors, lifts and trains where QuakeC would put them at map start.
 
-`player_move` does not split commands over 50 ms. Callers must do it, because the server runs QuakeC between the halves.
+Movement runs in fixed 13 ms commands, because the result depends on command length. Rendering interpolates between the last two positions. The view angles are applied every frame.
+
+Colors blend without gamma correction, so use non-sRGB texture formats. Alpha in wall textures marks texels that ignore lighting.
+
+Face light sizes in a BSP depend on how the map compiler rounded. The original maps need double precision, the rerelease maps single. `build_face` picks the size that fits the data.
+
+## Game data (`gamedata/`)
+
+Ignored by git and never to be committed. Expected layout: `gamedata/id1/` for the original and `gamedata/rerelease/id1/` for the 2021 rerelease, which is used if present. `ARQUAKE_DATA` points tests to another directory. The rerelease has no high-resolution wall textures: shared textures are identical to the original. It adds colored light, reworked geometry, fog and transparent liquids.
 
 ## Reference source (`Quake/`)
 

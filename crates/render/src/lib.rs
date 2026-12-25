@@ -6,6 +6,7 @@
 mod gpu;
 mod lightmap;
 mod map;
+mod text;
 mod textures;
 
 use bytemuck::{Pod, Zeroable};
@@ -14,6 +15,7 @@ use pmove::{Vec3, angle_vectors};
 pub use gpu::Error;
 use gpu::{Gpu, Target};
 use map::{MapMesh, Pipelines};
+use text::TextLayer;
 
 pub const NUM_LIGHT_STYLES: usize = 64;
 
@@ -29,6 +31,8 @@ pub struct Frame {
     pub time: f64,
     /// Brightness per light style, 1 is normal.
     pub light_styles: [f32; NUM_LIGHT_STYLES],
+    /// A line shown near the bottom of the screen.
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -52,6 +56,7 @@ pub struct Renderer {
     target: Target,
     pipelines: Pipelines,
     map: Option<MapMesh>,
+    text: Option<TextLayer>,
 }
 
 impl Renderer {
@@ -76,6 +81,7 @@ impl Renderer {
             target,
             pipelines,
             map: None,
+            text: None,
         }
     }
 
@@ -97,6 +103,17 @@ impl Renderer {
         Ok(())
     }
 
+    /// `font` is the `conchars` lump of `gfx.wad`. Without it, no text shows.
+    pub fn load_font(&mut self, font: &[u8], palette: &formats::Palette) -> Result<(), Error> {
+        self.text = Some(TextLayer::new(
+            &self.gpu,
+            self.target.format(),
+            font,
+            palette,
+        )?);
+        Ok(())
+    }
+
     pub fn resize(&mut self, size: [u32; 2]) {
         self.target.resize(&self.gpu, size);
     }
@@ -113,10 +130,19 @@ impl Renderer {
                 map.prepare(&self.gpu.queue, bsp, frame, &uniforms);
                 map.draw(&mut pass, &self.pipelines, frame.time);
             }
+            if let Some(text) = &mut self.text {
+                text.prepare(&self.gpu.queue, &frame.text, self.target.size());
+                text.draw(&mut pass);
+            }
         }
         self.gpu.queue.submit([encoder.finish()]);
         output.present(&self.gpu.queue);
         Ok(())
+    }
+
+    /// Blocks until the GPU has finished all submitted frames.
+    pub fn wait(&self) -> Result<(), Error> {
+        self.gpu.wait()
     }
 
     /// Waits for the GPU and returns the last offscreen image as RGBA rows.

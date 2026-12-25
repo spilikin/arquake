@@ -66,6 +66,13 @@ impl Gpu {
         Ok((gpu, target))
     }
 
+    pub fn wait(&self) -> Result<(), Error> {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(Error::from_gpu)?;
+        Ok(())
+    }
+
     fn open(
         instance: &wgpu::Instance,
         surface: Option<&wgpu::Surface<'static>>,
@@ -238,9 +245,7 @@ impl Target {
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             let _ = sender.send(result);
         });
-        gpu.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(Error::from_gpu)?;
+        gpu.wait()?;
         receiver
             .recv()
             .map_err(Error::from_gpu)?

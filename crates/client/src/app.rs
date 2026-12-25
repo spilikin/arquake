@@ -2,7 +2,6 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
-use formats::Palette;
 use render::Renderer;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -11,15 +10,16 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
+use crate::Assets;
 use crate::game::{Game, Input};
 use crate::options::Options;
 
-pub fn run(game: Game, palette: Palette, options: &Options) -> Result<(), Box<dyn Error>> {
+pub fn run(game: Game, assets: Assets, options: &Options) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
         game,
-        palette,
+        assets,
         title: format!("arquake: {}", options.map),
         fullscreen: options.fullscreen,
         screen: None,
@@ -39,7 +39,7 @@ struct Screen {
 
 struct App {
     game: Game,
-    palette: Palette,
+    assets: Assets,
     title: String,
     fullscreen: bool,
     screen: Option<Screen>,
@@ -58,8 +58,7 @@ impl App {
             .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let mut renderer = Renderer::for_window(window.clone(), window.inner_size().into())?;
-        let level = &self.game.level;
-        renderer.load_map(&level.bsp, &self.palette, &level.visible_models())?;
+        self.assets.load(&mut renderer, &self.game.level)?;
         Ok(Screen { window, renderer })
     }
 
@@ -92,6 +91,7 @@ impl App {
             KeyCode::KeyC => self.input.sink = down,
             _ if !down || repeat => {}
             KeyCode::KeyF => self.game.toggle_flying(),
+            KeyCode::KeyV => self.game.show_speed = !self.game.show_speed,
             KeyCode::KeyR => self.game.respawn(),
             KeyCode::Escape => event_loop.exit(),
             KeyCode::F11 => {

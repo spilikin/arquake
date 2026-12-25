@@ -84,6 +84,11 @@ impl Level {
         }
     }
 
+    pub fn title(&self) -> &str {
+        let world = self.bsp.entities.first();
+        world.and_then(|e| e.get("message")).unwrap_or("")
+    }
+
     /// Origin and view angles of a new player.
     pub fn spawn_point(&self) -> (Vec3, Vec3) {
         let spot = ["info_player_start", "info_player_deathmatch"]
