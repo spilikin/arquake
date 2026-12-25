@@ -167,7 +167,7 @@ impl ApplicationHandler for App {
         match self.open(event_loop) {
             Ok(screen) => {
                 #[cfg(target_os = "macos")]
-                crate::icon::show_in_dock();
+                crate::macos::show_in_dock();
                 self.screen = Some(screen);
                 self.last_frame = Instant::now();
             }

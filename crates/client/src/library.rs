@@ -80,7 +80,8 @@ pub fn map_part(name: &str) -> Option<usize> {
 
 impl Library {
     pub fn open(dir: &Path, other_dir: Option<&Path>) -> Result<Self, Box<dyn Error>> {
-        let files = GameFiles::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let files =
+            GameFiles::open(dir).map_err(|e| format!("no Quake in {}: {e}", dir.display()))?;
         let texts = files.read("localization/loc_english.txt");
         let texts = Texts::parse(&String::from_utf8_lossy(&texts.unwrap_or_default()));
         let palette = Palette::parse(&files.read("gfx/palette.lmp")?)?;

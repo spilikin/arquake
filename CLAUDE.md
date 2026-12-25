@@ -19,6 +19,7 @@ cargo test --workspace                           # about 15 s, skips tests that 
 cargo test --workspace -- --include-ignored      # also the tests on real maps
 cargo test -p pmove steps_up                     # a single test, by name
 cargo run --release -- --map e1m3 --benchmark    # drawing times at 3456x2234
+macos/bundle.sh                                  # target/macos/arquake.app; macos/release.sh for the signed archive
 cargo clippy --workspace --all-targets
 cargo fmt
 ```
@@ -50,6 +51,8 @@ The server runs two kinds of `progs.dat`, told apart by the header CRC (`Dialect
 The single player program contains movement code of its own: jumping, friction in water, leaving water. The player must still move like in QuakeWorld, so the server hides the jump button from it, sets `frametime` to 0 during `PlayerPreThink` and undoes its water jump. `single_player_quakec_does_not_change_movement` checks this bit for bit.
 
 ## Conventions
+
+Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for the Quake folder, which it links as `gamedata` next to the settings.
 
 Movement runs in fixed 13 ms commands, because the result depends on command length. Rendering interpolates between the last two positions. The view angles are applied every frame.
 

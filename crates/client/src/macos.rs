@@ -1,0 +1,128 @@
+use std::error::Error;
+use std::io::{self, IsTerminal};
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use objc2::{AnyThread, MainThreadMarker};
+use objc2_app_kit::{NSApplication, NSImage};
+use objc2_foundation::NSData;
+
+/// Without an app bundle, macOS shows a generic icon unless the running program
+/// brings its own.
+pub fn show_in_dock() {
+    let Some(main_thread) = MainThreadMarker::new().filter(|_| !is_bundled()) else {
+        return;
+    };
+    let data = NSData::with_bytes(include_bytes!("../assets/icon.png"));
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let app = NSApplication::sharedApplication(main_thread);
+        // SAFETY: the image is complete and AppKit keeps its own reference.
+        unsafe { app.setApplicationIconImage(Some(&image)) };
+    }
+}
+
+fn is_bundled() -> bool {
+    let program = std::env::current_exe().and_then(|path| path.canonicalize());
+    program.is_ok_and(|path| {
+        path.parent()
+            .is_some_and(|dir| dir.ends_with("Contents/MacOS"))
+    })
+}
+
+/// Whether the app was opened from the Finder or the Dock, where nobody sees
+/// what it prints.
+pub fn needs_dialogs() -> bool {
+    is_bundled() && !io::stderr().is_terminal()
+}
+
+pub fn show_error(message: &str) {
+    const SCRIPT: &str = "on run argv
+        activate
+        display alert \"arquake\" message (item 1 of argv) as critical
+    end run";
+    if let Err(e) = run_script(SCRIPT, &[message]) {
+        eprintln!("cannot show a dialog: {e}");
+    }
+}
+
+/// Asks for the folder of a Quake copy and remembers it as a link at `place`.
+/// Returns false if the user gave up.
+pub fn choose_game(place: &Path) -> Result<bool, Box<dyn Error>> {
+    // The dialogs belong to another program, because winit insists on being the
+    // first to set up AppKit in this one.
+    const SCRIPT: &str = "on run argv
+        activate
+        return POSIX path of (choose folder with prompt (item 1 of argv))
+    end run";
+    let mut prompt = "Choose the folder of your Quake copy. It contains the folder id1.";
+    loop {
+        let Some(answer) = run_script(SCRIPT, &[prompt])? else {
+            return Ok(false);
+        };
+        let Some(folder) = game_folder(Path::new(&answer)) else {
+            prompt = "There is no Quake in that folder. Choose the one that contains id1.";
+            continue;
+        };
+        if let Some(parent) = place.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Only an old link may go, never a folder with files.
+        if place.is_symlink() {
+            std::fs::remove_file(place)?;
+        }
+        symlink(folder, place)?;
+        return Ok(true);
+    }
+}
+
+/// People may also pick `id1` itself or the folder of the rerelease.
+fn game_folder(chosen: &Path) -> Option<PathBuf> {
+    let mut candidates = chosen.ancestors().take(3);
+    let found = candidates.find(|dir| {
+        let has_pak = |id1: &str| dir.join(id1).join("pak0.pak").is_file();
+        has_pak("rerelease/id1") || has_pak("id1")
+    })?;
+    let is_rerelease = found.file_name().is_some_and(|name| name == "rerelease");
+    let folder = if is_rerelease { found.parent()? } else { found };
+    Some(folder.to_path_buf())
+}
+
+/// Runs an AppleScript. Returns `None` if the user cancelled it.
+fn run_script(script: &str, args: &[&str]) -> io::Result<Option<String>> {
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-e", script])
+        .args(args)
+        .output()?;
+    if output.status.success() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        return Ok(Some(text.trim_end_matches('\n').into()));
+    }
+    let message = String::from_utf8_lossy(&output.stderr);
+    if message.contains("(-128)") {
+        Ok(None)
+    } else {
+        Err(io::Error::other(message.trim().to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_game_from_any_of_its_folders() {
+        let root = std::env::temp_dir().join(format!("arquake-folders-{}", std::process::id()));
+        for id1 in ["id1", "rerelease/id1"] {
+            std::fs::create_dir_all(root.join("game").join(id1)).unwrap();
+            std::fs::write(root.join("game").join(id1).join("pak0.pak"), "").unwrap();
+        }
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        let game = Some(root.join("game"));
+        for chosen in ["game", "game/id1", "game/rerelease", "game/rerelease/id1"] {
+            assert_eq!(game_folder(&root.join(chosen)), game, "{chosen}");
+        }
+        assert_eq!(game_folder(&root.join("other")), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

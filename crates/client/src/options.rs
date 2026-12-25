@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pmove::Vec3;
 use protocol::Mode;
@@ -24,7 +24,8 @@ Without --map, --host or --join, the game starts with its menu.
   --minutes N          time that ends a level of a deathmatch
   --port N             port for others to join (default: 27500)
 
-  --basedir DIR        Quake directory with id1 inside (default: gamedata)
+  --basedir DIR        Quake directory with id1 inside (default: gamedata, then
+                       the one next to the settings)
   --original           use the original maps even if the rerelease is present
   --fullscreen         start in fullscreen
   --silent             no sound
@@ -38,7 +39,7 @@ Without --map, --host or --join, the game starts with its menu.
   --benchmark          measure drawing times on this map and quit";
 
 pub struct Options {
-    basedir: PathBuf,
+    basedir: Option<PathBuf>,
     original: bool,
     map: Option<String>,
     skill: u8,
@@ -64,7 +65,7 @@ impl Options {
     /// Returns `None` if help was asked for.
     pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Self>, String> {
         let mut options = Self {
-            basedir: "gamedata".into(),
+            basedir: None,
             original: false,
             map: None,
             skill: 1,
@@ -89,7 +90,7 @@ impl Options {
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
-                "--basedir" => options.basedir = value()?.into(),
+                "--basedir" => options.basedir = Some(value()?.into()),
                 "--map" => options.map = Some(value()?),
                 "--skill" => options.skill = number(&arg, &value()?, 0, 3)?,
                 "--join" => options.join = Some(value()?),
@@ -128,10 +129,25 @@ impl Options {
         Ok(Some(options))
     }
 
+    /// The Quake directory. `fallback` is used if neither an option names one
+    /// nor `gamedata` exists in the current directory.
+    pub fn basedir(&self, fallback: Option<PathBuf>) -> PathBuf {
+        let here = PathBuf::from("gamedata");
+        match (&self.basedir, fallback) {
+            (Some(dir), _) => dir.clone(),
+            (None, Some(fallback)) if !here.is_dir() => fallback,
+            _ => here,
+        }
+    }
+
+    pub fn has_basedir(&self) -> bool {
+        self.basedir.is_some()
+    }
+
     /// The game directory, then that of the other edition.
-    pub fn game_dirs(&self) -> (PathBuf, PathBuf) {
-        let rerelease = self.basedir.join("rerelease/id1");
-        let original = self.basedir.join("id1");
+    pub fn game_dirs(&self, basedir: &Path) -> (PathBuf, PathBuf) {
+        let rerelease = basedir.join("rerelease/id1");
+        let original = basedir.join("id1");
         if !self.original && rerelease.is_dir() {
             (rerelease, original)
         } else {

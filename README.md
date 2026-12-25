@@ -9,10 +9,20 @@ hopping included. It is tested to match the original C code bit for bit.
 original QuakeC game code, with sound, effects, menus and saved games. Players
 can join over the local network. Playing over the internet is not there yet.
 
-## Run
+## Install
 
-You need Rust and the data files of a Quake copy you own. Put the pak files
-here:
+On a Mac with Apple Silicon and macOS 14.2 or later:
+
+```sh
+brew install --cask spilikin/tap/arquake
+```
+
+You also need the data files of a Quake copy you own. The app asks for their
+folder when you open it for the first time.
+
+## Build and run
+
+You need Rust. Put the pak files here:
 
 ```
 gamedata/id1/              original

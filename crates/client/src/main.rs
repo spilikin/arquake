@@ -5,9 +5,9 @@ mod effects;
 mod entities;
 mod game;
 mod hud;
-#[cfg(target_os = "macos")]
-mod icon;
 mod library;
+#[cfg(target_os = "macos")]
+mod macos;
 mod menu;
 mod messages;
 mod options;
@@ -51,13 +51,27 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("arquake: {e}");
+            #[cfg(target_os = "macos")]
+            if macos::needs_dialogs() {
+                macos::show_error(&e.to_string());
+            }
             ExitCode::FAILURE
         }
     }
 }
 
 fn run(options: &Options) -> Result<(), Box<dyn Error>> {
-    let (dir, other_dir) = options.game_dirs();
+    let fallback = Storage::default_dir().map(|dir| dir.join("gamedata"));
+    let basedir = options.basedir(fallback);
+    #[cfg(target_os = "macos")]
+    if macos::needs_dialogs()
+        && !options.has_basedir()
+        && !options.game_dirs(&basedir).0.is_dir()
+        && !macos::choose_game(&basedir)?
+    {
+        return Ok(());
+    }
+    let (dir, other_dir) = options.game_dirs(&basedir);
     let library = Rc::new(Library::open(&dir, Some(&other_dir))?);
     if options.dedicated {
         return serve(&library, options);
