@@ -13,7 +13,7 @@ mod movement;
 mod trace;
 
 pub use hull::{ClipNode, Contents, Hull, Plane};
-pub use math::Vec3;
+pub use math::{Vec3, angle_vectors};
 pub use movement::{
     BUTTON_ATTACK, BUTTON_JUMP, MoveResult, MoveVars, PlayerState, Touches, UserCmd, player_move,
 };

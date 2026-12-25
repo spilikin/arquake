@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+default-members = ["crates/client"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +12,12 @@ publish = false
 [workspace.dependencies]
 formats = { path = "crates/formats" }
 pmove = { path = "crates/pmove" }
+render = { path = "crates/render" }
 
 # Unoptimized float code is too slow to play or to run the differential test.
 [profile.dev]
 opt-level = 1
+
+# Texture and lightmap preparation at startup.
+[profile.dev.package."*"]
+opt-level = 2

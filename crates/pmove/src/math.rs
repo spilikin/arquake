@@ -79,7 +79,7 @@ impl Mul<f32> for Vec3 {
 }
 
 /// Forward and right vectors for a set of view angles in degrees.
-pub(crate) fn angle_vectors(angles: Vec3) -> (Vec3, Vec3) {
+pub fn angle_vectors(angles: Vec3) -> (Vec3, Vec3) {
     // sin and cos come from the platform's libm, so the last bit may differ
     // between operating systems.
     let sin_cos = |degrees: f32| {
