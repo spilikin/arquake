@@ -1,4 +1,4 @@
-use formats::Mdl;
+use formats::mdl::{Mdl, flags};
 
 /// One triangle seen from the back, a skin of 4 by 2, a single frame and a
 /// group of two poses.
@@ -38,7 +38,7 @@ fn model() -> Vec<u8> {
 #[test]
 fn reads_poses_and_mirrors_the_back() {
     let mdl = Mdl::parse(&model()).unwrap();
-    assert!(mdl.rotates);
+    assert_eq!(mdl.flags, flags::ROTATES);
     assert_eq!(mdl.skins, [[0, 1, 2, 3, 4, 5, 6, 7]]);
     assert_eq!(mdl.triangles[0].map(|c| c.texel), [[2, 0], [1, 1], [1, 0]]);
     assert_eq!(mdl.frames[1].poses, 1..3);

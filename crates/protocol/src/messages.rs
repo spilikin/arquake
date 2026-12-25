@@ -285,6 +285,8 @@ pub enum Impact {
     ColoredExplosion(u8, u8),
     Blood(u8),
     LightningBlood,
+    /// The picture of an explosion, if it is not an entity of its own.
+    Fireball,
 }
 
 wire_enum!(Impact {
@@ -300,6 +302,7 @@ wire_enum!(Impact {
     9 => ColoredExplosion(first, count),
     10 => Blood(count),
     11 => LightningBlood,
+    12 => Fireball,
 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,7 +316,7 @@ pub enum Beam {
 wire_enum!(Beam { 0 => Shambler, 1 => Thunderbolt, 2 => Boss, 3 => Grapple });
 
 /// The player's own state, as far as it matters for moving and the screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlayerView {
     pub origin: Vec3,
     pub velocity: Vec3,

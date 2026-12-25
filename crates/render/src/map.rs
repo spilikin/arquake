@@ -32,7 +32,7 @@ struct Vertex {
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Float32, 4 => Float32, 5 => Uint8x4
 ];
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+pub(crate) const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
 
 #[derive(Clone, Copy, PartialEq, Eq)]

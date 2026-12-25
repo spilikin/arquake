@@ -46,14 +46,14 @@ impl Image {
         [layer(texture.width - half), layer(0)]
     }
 
-    /// Color 0 is the transparent background.
-    pub fn font(texels: &[u8], width: u32, palette: &Palette) -> Self {
-        let pixels = texels.iter().map(|&index| {
+    /// An image with holes, which have palette index 255.
+    pub fn sprite(size: [u32; 2], pixels: &[u8], palette: &Palette) -> Self {
+        let pixels = pixels.iter().map(|&index| {
             let [r, g, b] = palette.rgb(index);
-            [r, g, b, 255 * (index != 0) as u8]
+            [r, g, b, 255 * (index != 255) as u8]
         });
         Self {
-            size: [width, texels.len() as u32 / width],
+            size,
             pixels: pixels.collect(),
         }
     }

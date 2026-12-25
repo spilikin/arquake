@@ -168,7 +168,14 @@ impl Server {
             .filter(|&ent| self.is_player(ent));
         match parsed {
             Parsed::Event(event) => self.tell(to, event),
-            Parsed::Effect(effect) => self.show(to, effect),
+            Parsed::Effect(effect) => {
+                self.show(to, effect);
+                if let (Effect::Impact(Impact::Explosion, origin), Dialect::QuakeWorld) =
+                    (effect, self.dialect)
+                {
+                    self.show(to, Effect::Impact(Impact::Fireball, origin));
+                }
+            }
             Parsed::Unfinished | Parsed::Nothing => {}
         }
     }

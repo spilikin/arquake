@@ -1,9 +1,18 @@
 mod app;
+mod audio;
+mod client;
+mod effects;
 mod entities;
 mod game;
-mod level;
+mod hud;
+mod library;
+mod menu;
 mod messages;
 mod options;
+mod pictures;
+mod predict;
+mod settings;
+mod transport;
 mod view;
 
 use std::error::Error;
@@ -11,15 +20,18 @@ use std::fs::File;
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use formats::GameFiles;
 use pmove::Vec3;
-
-use game::{Game, Input};
-use level::Library;
-use options::Options;
+use protocol::TICK;
 use render::Renderer;
+use server::Host;
+
+use audio::Audio;
+use client::{Client, NewGame};
+use library::Library;
+use options::Options;
+use settings::{Button, Storage};
 
 fn main() -> ExitCode {
     let options = match Options::parse(std::env::args().skip(1)) {
@@ -43,31 +55,84 @@ fn main() -> ExitCode {
 }
 
 fn run(options: &Options) -> Result<(), Box<dyn Error>> {
-    let dir = options.game_dir();
-    let files = GameFiles::open(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let library = Library::new(files, options.skill, options.deathmatch)?;
-    let game = Game::new(library, &options.map)?;
+    let (dir, other_dir) = options.game_dirs();
+    let library = Rc::new(Library::open(&dir, Some(&other_dir))?);
+    if options.dedicated {
+        return serve(&library, options);
+    }
+    let is_measured = options.benchmark || options.screenshot.is_some();
+    let audio = Rc::new(if options.silent || is_measured {
+        Audio::silent(Rc::clone(&library))
+    } else {
+        Audio::open(Rc::clone(&library))
+    });
+    // Tests of the picture should not depend on personal settings.
+    let storage = Storage::new(Storage::default_dir().filter(|_| !is_measured));
+    let mut client = Client::new(Rc::clone(&library), audio, storage, options.port);
+    if let Some(address) = &options.join {
+        client.join(address)?;
+    } else if let Some(map) = options.map() {
+        client.start(&NewGame {
+            map,
+            rules: options.rules(library.is_registered),
+            is_open: options.host,
+        })?;
+    }
     if options.benchmark {
-        return benchmark(game);
+        return benchmark(client);
     }
     match &options.screenshot {
-        Some(path) => screenshot(path, game, options),
-        None => app::run(game, options),
+        Some(path) => screenshot(path, client, options),
+        None => app::run(client, options),
+    }
+}
+
+/// Runs a game for others.
+fn serve(library: &Rc<Library>, options: &Options) -> Result<(), Box<dyn Error>> {
+    let rules = options.rules(library.is_registered);
+    let map = options.map().unwrap_or_default();
+    let mut host = Host::new(library.source(rules.mode)?, rules, &map)?;
+    for listener in transport::listen(options.port)? {
+        host.listen(listener);
+    }
+    let mut state = (String::new(), usize::MAX);
+    let mut next = Instant::now();
+    loop {
+        host.tick()?;
+        let now = (host.map().to_string(), host.num_players());
+        if now != state {
+            println!("{}: {} players", now.0, now.1);
+            state = now;
+        }
+        next += Duration::from_secs_f64(TICK);
+        match next.checked_duration_since(Instant::now()) {
+            Some(rest) => std::thread::sleep(rest),
+            // After a long pause, do not rush through the lost time.
+            None => next = Instant::now(),
+        }
     }
 }
 
 /// Measures drawing at native laptop resolution, from the positions of all
 /// monsters and places to start.
-fn benchmark(mut game: Game) -> Result<(), Box<dyn Error>> {
+fn benchmark(mut client: Client) -> Result<(), Box<dyn Error>> {
     const SIZE: [u32; 2] = [3456, 2234];
     const FRAMES: usize = 600;
+    const FRAME_TIME: f64 = 1.0 / 60.0;
     let mut renderer = Renderer::offscreen(SIZE)?;
+    renderer.load_pictures(client.pictures())?;
     let start = Instant::now();
-    game.library().show(game.server(), &mut renderer)?;
+    // The first steps connect to the server.
+    for _ in 0..5 {
+        client.advance(FRAME_TIME);
+        client.update(&mut renderer)?;
+    }
     renderer.wait()?;
     println!("loaded in {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
 
-    let map = Rc::clone(game.server().map());
+    let game = client.game().ok_or("the game did not start")?;
+    let (_, map) = game.level().ok_or("the game did not start")?;
+    let map = Rc::clone(map);
     let positions: Vec<Vec3> = map
         .entities
         .iter()
@@ -77,12 +142,14 @@ fn benchmark(mut game: Game) -> Result<(), Box<dyn Error>> {
     let (mut game_times, mut draw_times) = (Vec::new(), Vec::new());
     for i in 0..FRAMES {
         let start = Instant::now();
-        let mut frame = game.advance(1.0 / 60.0, Input::default())?;
+        client.advance(FRAME_TIME);
+        client.update(&mut renderer)?;
+        let mut frame = client.frame(FRAME_TIME, SIZE);
         game_times.push(start.elapsed().as_secs_f64() * 1000.0);
         frame.camera.position = positions[i % positions.len()] + Vec3::new(0.0, 0.0, 22.0);
         frame.camera.angles = Vec3::new(0.0, i as f32 * 47.0, 0.0);
         let start = Instant::now();
-        renderer.draw(&map, &frame)?;
+        renderer.draw(Some(&map), &frame)?;
         renderer.wait()?;
         draw_times.push(start.elapsed().as_secs_f64() * 1000.0);
     }
@@ -99,22 +166,39 @@ fn benchmark(mut game: Game) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Shows the level as it looks one second after its start.
-fn screenshot(path: &Path, mut game: Game, options: &Options) -> Result<(), Box<dyn Error>> {
+fn screenshot(path: &Path, mut client: Client, options: &Options) -> Result<(), Box<dyn Error>> {
     const SIZE: [u32; 2] = [1440, 900];
-    const STEP: f64 = 0.05;
-    const STEPS: usize = 20;
-    let mut frame = game.advance(0.0, Input::default())?;
-    for _ in 0..STEPS {
-        frame = game.advance(STEP, Input::default())?;
+    const STEP: f64 = 0.02;
+    /// Time between two buttons.
+    const PAUSE: usize = 10;
+    let mut renderer = Renderer::offscreen(SIZE)?;
+    renderer.load_pictures(client.pictures())?;
+    let mut play = |client: &mut Client, steps: usize| -> Result<(), render::Error> {
+        for _ in 0..steps {
+            client.advance(STEP);
+            client.update(&mut renderer)?;
+            client.frame(STEP, SIZE);
+            // A server elsewhere does not run faster than time.
+            if options.join.is_some() {
+                std::thread::sleep(Duration::from_secs_f64(STEP));
+            }
+        }
+        Ok(())
+    };
+    play(&mut client, PAUSE)?;
+    for name in &options.press {
+        let button = Button::from_name(name).ok_or_else(|| format!("no button {name}"))?;
+        client.press(button, true, false, None);
+        play(&mut client, PAUSE)?;
     }
+    play(&mut client, (options.wait / STEP) as usize)?;
+    let mut frame = client.frame(0.0, SIZE);
     options.place_camera(&mut frame.camera);
     if options.moves_camera() {
         frame.entities.retain(|entity| !entity.in_hand);
     }
-    let mut renderer = Renderer::offscreen(SIZE)?;
-    game.library().show(game.server(), &mut renderer)?;
-    renderer.draw(game.server().map(), &frame)?;
+    let map = client.game().and_then(|game| game.level());
+    renderer.draw(map.map(|(_, map)| &**map), &frame)?;
     let mut encoder = png::Encoder::new(File::create(path)?, SIZE[0], SIZE[1]);
     encoder.set_color(png::ColorType::Rgb);
     let pixels = renderer.read_pixels()?;

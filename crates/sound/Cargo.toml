@@ -1,0 +1,12 @@
+[package]
+name = "sound"
+description = "Mixes and plays sounds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal = "0.18"
+formats.workspace = true
+pmove.workspace = true

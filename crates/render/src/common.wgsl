@@ -6,9 +6,13 @@ struct Frame {
     right: vec3f,
     sky_fog: f32,
     up: vec3f,
-    padding: f32,
+    gamma: f32,
     fog_color: vec4f,
     light_styles: array<vec4f, 16>,
+    // Position and radius.
+    lights: array<vec4f, 32>,
+    light_colors: array<vec4f, 32>,
+    light_count: u32,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -36,7 +40,13 @@ fn sharp_sample(texel: vec2f) -> vec4f {
     return textureSampleGrad(base, wall_sampler, sharp / size, dx / size, dy / size);
 }
 
-fn with_fog(color: vec3f, position: vec3f) -> vec3f {
+/// Values below one make dark places easier to see.
+fn brighten(color: vec3f) -> vec3f {
+    return pow(max(color, vec3f(0.0)), vec3f(frame.gamma));
+}
+
+/// The final color of something at a position.
+fn finish(color: vec3f, position: vec3f) -> vec3f {
     let depth = frame.fog_density * distance(position, frame.position);
-    return mix(frame.fog_color.rgb, color, exp(-depth * depth));
+    return brighten(mix(frame.fog_color.rgb, color, exp(-depth * depth)));
 }

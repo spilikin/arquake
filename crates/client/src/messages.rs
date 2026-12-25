@@ -1,10 +1,7 @@
 use std::collections::VecDeque;
 
-use render::{Place, Text};
-use server::Totals;
-
 const LOG_LINES: usize = 4;
-const LOG_TIME: f64 = 3.0;
+const LOG_TIME: f64 = 4.0;
 const CENTER_TIME: f64 = 3.0;
 
 /// Texts that the game shows for a while.
@@ -35,31 +32,15 @@ impl Messages {
         self.center = Some((time + CENTER_TIME, text));
     }
 
-    pub fn at(&self, time: f64) -> Vec<Text> {
-        let log = self.log.iter().filter(|(t, _)| time - t < LOG_TIME);
-        let log: Vec<&str> = log.map(|(_, line)| line.as_str()).collect();
-        let mut texts = vec![Text {
-            place: Place::TopLeft,
-            text: log.join("\n"),
-        }];
-        if let Some((_, text)) = self.center.as_ref().filter(|(until, _)| time < *until) {
-            texts.push(Text {
-                place: Place::Middle,
-                text: text.clone(),
-            });
-        }
-        texts
+    pub fn log(&self, time: f64) -> impl Iterator<Item = &str> {
+        let recent = self.log.iter().filter(move |(t, _)| time - t < LOG_TIME);
+        recent.map(|(_, line)| line.as_str())
     }
-}
 
-pub fn results(title: &str, totals: &Totals) -> String {
-    let [secrets, all_secrets] = totals.secrets;
-    let [monsters, all_monsters] = totals.monsters;
-    format!(
-        "{title}\n\ntime {}:{:02}\nsecrets {secrets} of {all_secrets}\nmonsters {monsters} of {all_monsters}",
-        totals.seconds / 60,
-        totals.seconds % 60,
-    )
+    pub fn centered(&self, time: f64) -> Option<&str> {
+        let (_, text) = self.center.as_ref().filter(|(until, _)| time < *until)?;
+        Some(text)
+    }
 }
 
 #[cfg(test)]
@@ -69,12 +50,13 @@ mod tests {
     #[test]
     fn joins_pieces_and_forgets_old_lines() {
         let mut messages = Messages::default();
+        let log = |messages: &Messages, time| messages.log(time).collect::<Vec<_>>().join("|");
         messages.print("You got ", 1.0);
-        assert_eq!(messages.at(1.0)[0].text, "");
+        assert_eq!(log(&messages, 1.0), "");
         messages.print("the key\n", 1.0);
         messages.print("one\ntwo\nthree\n", 2.0);
-        assert_eq!(messages.at(2.0)[0].text, "You got the key\none\ntwo\nthree");
-        assert_eq!(messages.at(4.5)[0].text, "one\ntwo\nthree");
-        assert_eq!(messages.at(9.0)[0].text, "");
+        assert_eq!(log(&messages, 2.0), "You got the key|one|two|three");
+        assert_eq!(log(&messages, 5.5), "one|two|three");
+        assert_eq!(log(&messages, 9.0), "");
     }
 }

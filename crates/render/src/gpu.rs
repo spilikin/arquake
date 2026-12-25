@@ -291,6 +291,14 @@ pub(crate) fn multisample() -> wgpu::MultisampleState {
     }
 }
 
+pub(crate) fn no_depth_test() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        depth_write_enabled: Some(false),
+        depth_compare: Some(wgpu::CompareFunction::Always),
+        ..depth_test()
+    }
+}
+
 /// Depth is reversed: 1 at the near plane and 0 at infinity.
 pub(crate) fn depth_test() -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {

@@ -3,6 +3,7 @@ use crate::{Error, Result};
 /// Colors from this index up ignore lighting.
 const FIRST_FULLBRIGHT: u8 = 224;
 
+#[derive(Clone)]
 pub struct Palette([[u8; 3]; 256]);
 
 impl Palette {

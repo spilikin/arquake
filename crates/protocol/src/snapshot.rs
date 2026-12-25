@@ -36,6 +36,8 @@ pub mod effects {
     pub const MUZZLE_FLASH: u32 = 2;
     pub const BRIGHT_LIGHT: u32 = 4;
     pub const DIM_LIGHT: u32 = 8;
+    pub const QUAD_LIGHT: u32 = 16;
+    pub const PENTAGRAM_LIGHT: u32 = 32;
 }
 
 /// Degrees in the steps of the original protocol.

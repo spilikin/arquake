@@ -9,11 +9,13 @@ mod lightmap;
 mod map;
 mod model;
 mod normals;
-mod text;
+mod overlay;
+mod particles;
+mod sprite;
 mod textures;
 
 use bytemuck::{Pod, Zeroable};
-use formats::{Bsp, Mdl, Palette};
+use formats::{Bsp, Mdl, Palette, Sprite};
 use pmove::{Vec3, angle_vectors};
 
 pub use gpu::Error;
@@ -21,10 +23,15 @@ use gpu::{Gpu, Target};
 use instance::{Instance, InstanceBuffer};
 use map::{Kind, MapMesh, Pipelines};
 use model::ModelMesh;
-use text::TextLayer;
-pub use text::{Place, Text};
+use overlay::Overlay;
+pub use overlay::{PictureData, Quad};
+pub use particles::Particle;
+use particles::ParticleLayer;
+use sprite::SpriteMesh;
 
 pub const NUM_LIGHT_STYLES: usize = 64;
+/// Moving lights in one frame. The rest is left out.
+pub const MAX_LIGHTS: usize = 32;
 
 pub struct Camera {
     pub position: Vec3,
@@ -40,7 +47,31 @@ pub struct Frame {
     pub light_styles: [f32; NUM_LIGHT_STYLES],
     /// Everything besides the world itself.
     pub entities: Vec<Entity>,
-    pub texts: Vec<Text>,
+    pub lights: Vec<Light>,
+    pub particles: Vec<Particle>,
+    /// Pictures on top, the last one in front.
+    pub overlay: Vec<Quad>,
+    /// Horizontal field of view in degrees on a 4:3 screen. Wider screens show
+    /// more at the sides.
+    pub fov: f32,
+    /// 1 is unchanged, less is brighter.
+    pub gamma: f32,
+}
+
+/// A light that comes and goes, such as an explosion.
+#[derive(Clone, Copy, Debug)]
+pub struct Light {
+    pub position: Vec3,
+    /// Its strength falls evenly to zero over this distance.
+    pub radius: f32,
+    pub color: [f32; 3],
+}
+
+/// Palette rows of a player's clothes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Colors {
+    pub shirt: u8,
+    pub pants: u8,
 }
 
 /// Something that can be placed in the world.
@@ -52,6 +83,7 @@ pub enum Model<'a> {
     /// An item made like a map, such as a box of ammo.
     Bsp(&'a Bsp),
     Mdl(&'a Mdl),
+    Sprite(&'a Sprite),
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +97,8 @@ pub struct Entity {
     /// Progress from the previous frame, from 0 to 1.
     pub blend: f32,
     pub skin: usize,
+    /// For player models.
+    pub colors: Option<Colors>,
     /// The weapon that the player holds.
     pub in_hand: bool,
 }
@@ -74,6 +108,7 @@ enum Mesh {
     Map(usize),
     Bsp(Box<MapMesh>),
     Mdl(ModelMesh),
+    Sprite(SpriteMesh),
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -87,9 +122,14 @@ struct Uniforms {
     right: [f32; 3],
     sky_fog: f32,
     up: [f32; 3],
-    padding: f32,
+    gamma: f32,
     fog_color: [f32; 4],
     light_styles: [f32; NUM_LIGHT_STYLES],
+    /// Position and radius.
+    lights: [[f32; 4]; MAX_LIGHTS],
+    light_colors: [[f32; 4]; MAX_LIGHTS],
+    light_count: u32,
+    padding: [u32; 3],
 }
 
 pub struct Renderer {
@@ -100,7 +140,11 @@ pub struct Renderer {
     instances: InstanceBuffer,
     map: Option<MapMesh>,
     models: Vec<Mesh>,
-    text: Option<TextLayer>,
+    sprite_pipeline: wgpu::RenderPipeline,
+    particles: ParticleLayer,
+    overlay: Option<Overlay>,
+    /// For skins that are made while playing.
+    palette: Option<Palette>,
 }
 
 impl Renderer {
@@ -122,13 +166,16 @@ impl Renderer {
         let pipelines = Pipelines::new(&gpu.device, target.format());
         Self {
             model_pipeline: model::pipeline(&gpu, target.format(), &pipelines),
+            sprite_pipeline: sprite::pipeline(&gpu, target.format(), &pipelines),
+            particles: ParticleLayer::new(&gpu, target.format(), &pipelines),
             instances: InstanceBuffer::new(&gpu, 256),
             gpu,
             target,
             pipelines,
             models: Vec::new(),
             map: None,
-            text: None,
+            overlay: None,
+            palette: None,
         }
     }
 
@@ -139,60 +186,80 @@ impl Renderer {
         palette: &Palette,
         models: &[(&str, Model)],
     ) -> Result<(), Error> {
-        let map_mesh = |bsp| MapMesh::new(&self.gpu, &self.pipelines, bsp, palette);
-        self.map = Some(map_mesh(bsp)?);
+        self.map = Some(MapMesh::new(&self.gpu, &self.pipelines, bsp, palette)?);
         self.models = models
             .iter()
-            .map(|(name, model)| {
-                Ok(match model {
-                    Model::None => Mesh::None,
-                    Model::Map(part) => Mesh::Map(*part),
-                    Model::Bsp(bsp) => {
-                        let mut mesh = map_mesh(bsp)?;
-                        mesh.show_all(&self.gpu.queue, bsp);
-                        Mesh::Bsp(Box::new(mesh))
-                    }
-                    Model::Mdl(mdl) => Mesh::Mdl(ModelMesh::new(
-                        &self.gpu,
-                        &self.pipelines,
-                        name,
-                        mdl,
-                        palette,
-                    )),
-                })
-            })
-            .collect::<Result<_, Error>>()?;
+            .map(|(name, model)| self.mesh_of(name, model, palette))
+            .collect::<Result<_, _>>()?;
+        self.palette = Some(palette.clone());
         Ok(())
     }
 
-    /// `font` is the `conchars` lump of `gfx.wad`. Without it, no text shows.
-    pub fn load_font(&mut self, font: &[u8], palette: &Palette) -> Result<(), Error> {
-        self.text = Some(TextLayer::new(
-            &self.gpu,
-            self.target.format(),
-            font,
-            palette,
-        )?);
+    /// Adds a model with the next number.
+    pub fn add_model(&mut self, name: &str, model: &Model) -> Result<(), Error> {
+        let mesh = match &self.palette {
+            Some(palette) => self.mesh_of(name, model, palette)?,
+            None => Mesh::None,
+        };
+        self.models.push(mesh);
         Ok(())
+    }
+
+    fn mesh_of(&self, name: &str, model: &Model, palette: &Palette) -> Result<Mesh, Error> {
+        let (gpu, pipelines) = (&self.gpu, &self.pipelines);
+        Ok(match model {
+            Model::None => Mesh::None,
+            Model::Map(part) => Mesh::Map(*part),
+            Model::Bsp(bsp) => {
+                let mut mesh = MapMesh::new(gpu, pipelines, bsp, palette)?;
+                mesh.show_all(&gpu.queue, bsp);
+                Mesh::Bsp(Box::new(mesh))
+            }
+            Model::Mdl(mdl) => Mesh::Mdl(ModelMesh::new(gpu, pipelines, name, mdl, palette)),
+            Model::Sprite(sprite) => Mesh::Sprite(SpriteMesh::new(gpu, pipelines, sprite, palette)),
+        })
+    }
+
+    /// Removes the map, so that only pictures are drawn.
+    pub fn unload_map(&mut self) {
+        self.map = None;
+        self.models.clear();
+    }
+
+    /// Sets the pictures that [`Quad`]s refer to.
+    pub fn load_pictures(&mut self, pictures: &[PictureData]) -> Result<(), Error> {
+        self.overlay = Some(Overlay::new(&self.gpu, self.target.format(), pictures)?);
+        Ok(())
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        self.target.size()
     }
 
     pub fn resize(&mut self, size: [u32; 2]) {
         self.target.resize(&self.gpu, size);
     }
 
-    pub fn draw(&mut self, bsp: &Bsp, frame: &Frame) -> Result<(), Error> {
+    /// `bsp` is the map from [`Renderer::load_map`]. Without it, only the
+    /// overlay is drawn.
+    pub fn draw(&mut self, bsp: Option<&Bsp>, frame: &Frame) -> Result<(), Error> {
         let Some(output) = self.target.acquire(&self.gpu)? else {
             return Ok(());
         };
-        self.prepare(bsp, frame);
+        if let Some(bsp) = bsp {
+            self.prepare(bsp, frame);
+        }
+        if let Some(overlay) = &mut self.overlay {
+            overlay.prepare(&self.gpu.queue, &frame.overlay, self.target.size());
+        }
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = self.target.begin(&mut encoder, &output);
-            if let Some(map) = &self.map {
+            if let (Some(map), Some(_)) = (&self.map, bsp) {
                 self.draw_scene(&mut pass, map, frame);
             }
-            if let Some(text) = &self.text {
-                text.draw(&mut pass);
+            if let Some(overlay) = &self.overlay {
+                overlay.draw(&mut pass);
             }
         }
         self.gpu.queue.submit([encoder.finish()]);
@@ -216,14 +283,20 @@ impl Renderer {
                 }
             }
         }
-        if let Some(text) = &mut self.text {
-            text.prepare(queue, &frame.texts, self.target.size());
+        self.particles.prepare(queue, &frame.particles);
+        if let Some(palette) = &self.palette {
+            for entity in &frame.entities {
+                if let Some(Mesh::Mdl(mesh)) = self.models.get_mut(entity.model) {
+                    mesh.prepare(&self.gpu, &self.pipelines, entity, palette);
+                }
+            }
         }
 
         // The world is the first instance, entities follow in their order.
         let mut instances = vec![Instance::at_origin()];
         instances.extend(frame.entities.iter().map(|entity| match self.mesh(entity) {
-            Mesh::Mdl(mesh) => mesh.instance(entity, bsp, &frame.light_styles, frame.time),
+            Mesh::Mdl(mesh) => mesh.instance(entity, bsp, frame),
+            Mesh::Sprite(mesh) => mesh.instance(entity, &frame.camera),
             _ => {
                 // Map parts pitch the other way than models.
                 let mut angles = entity.angles;
@@ -262,6 +335,14 @@ impl Renderer {
                         mesh.draw(pass, entity, instance, time);
                     }
                 }
+                pass.set_pipeline(&self.sprite_pipeline);
+                pass.set_vertex_buffer(1, self.instances.slice());
+                for (instance, entity) in entities() {
+                    if let Mesh::Sprite(mesh) = self.mesh(entity) {
+                        mesh.draw(pass, entity, instance, time);
+                    }
+                }
+                self.particles.draw(pass);
             }
         }
     }
@@ -277,24 +358,33 @@ impl Renderer {
     }
 }
 
-/// 90 degrees across a 4:3 screen, extended sideways on wider ones.
-const FOCAL_LENGTH: f32 = 4.0 / 3.0;
-
 fn uniforms(frame: &Frame, map: &MapMesh, size: [u32; 2]) -> Uniforms {
     let (forward, right) = angle_vectors(frame.camera.angles);
     let up = right.cross(forward);
     let aspect = size[0] as f32 / size[1] as f32;
+    let focal_length = 4.0 / 3.0 / (frame.fov.clamp(10.0, 170.0) / 2.0).to_radians().tan();
     let fog = map.fog();
+    let mut lights = [[0.0; 4]; MAX_LIGHTS];
+    let mut light_colors = lights;
+    for (i, light) in frame.lights.iter().take(MAX_LIGHTS).enumerate() {
+        let ([x, y, z], [r, g, b]) = (light.position.0, light.color);
+        lights[i] = [x, y, z, light.radius];
+        light_colors[i] = [r, g, b, 0.0];
+    }
     Uniforms {
         position: frame.camera.position.0,
         time: frame.time as f32,
         forward: forward.0,
         fog_density: fog.density,
-        right: (right * (FOCAL_LENGTH / aspect)).0,
+        right: (right * (focal_length / aspect)).0,
         sky_fog: fog.sky,
-        up: (up * FOCAL_LENGTH).0,
-        padding: 0.0,
+        up: (up * focal_length).0,
+        gamma: frame.gamma,
         fog_color: [fog.color[0], fog.color[1], fog.color[2], 1.0],
         light_styles: frame.light_styles,
+        lights,
+        light_colors,
+        light_count: frame.lights.len().min(MAX_LIGHTS) as u32,
+        padding: [0; 3],
     }
 }

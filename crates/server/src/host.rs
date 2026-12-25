@@ -277,7 +277,6 @@ impl Host {
                     None => "the game is full",
                     Some(ent) => {
                         let info = self.with_unique_name(info.cleaned(), i);
-                        self.announce(Event::Print(format!("{} joins\n", info.name)));
                         let peer = &mut self.peers[i];
                         peer.info = Some(info);
                         peer.ent = ent;
@@ -361,13 +360,12 @@ impl Host {
     fn remove_gone(&mut self) -> Result<()> {
         while let Some(i) = self.peers.iter().position(|p| p.is_gone) {
             let peer = self.peers.remove(i);
-            let Some(info) = peer.info else {
+            if peer.info.is_none() {
                 continue;
-            };
+            }
             if self.server.has_player(peer.ent) {
                 self.server.remove_player(peer.ent)?;
             }
-            self.announce(Event::Print(format!("{} leaves\n", info.name)));
             self.announce(Event::Player(peer.ent, None));
         }
         Ok(())

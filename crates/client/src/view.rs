@@ -13,6 +13,11 @@ const STEP_SPEED: f32 = 80.0;
 const MAX_STEP_LAG: f32 = 12.0;
 /// Lying on the side.
 const DEAD_ROLL: f32 = 80.0;
+/// Degrees that the view tips when hurt, per point of damage.
+const HURT_KICK: f32 = 0.6;
+const HURT_TIME: f32 = 0.5;
+/// Degrees per second by which recoil fades.
+const RECOIL_FADE: f32 = 10.0;
 
 /// Turns the player's position into a camera: bobbing, leaning into strafes
 /// and gliding up stairs.
@@ -20,7 +25,21 @@ const DEAD_ROLL: f32 = 80.0;
 pub struct View {
     bob: f32,
     bob_time: f64,
-    smooth_z: f32,
+    /// Unknown before the first frame.
+    smooth_z: Option<f32>,
+    /// Pitch and roll from the last hit, and the time it has left.
+    hurt: ([f32; 2], f32),
+    recoil: f32,
+    damage: Tint,
+    bonus: Tint,
+}
+
+/// A color over the whole screen that fades away.
+#[derive(Default)]
+struct Tint {
+    color: [f32; 3],
+    /// Opacity from 0 to 1.
+    amount: f32,
 }
 
 pub struct Motion {
@@ -34,6 +53,44 @@ pub struct Motion {
 }
 
 impl View {
+    /// The player was hurt from somewhere.
+    pub fn hurt(&mut self, health: u8, armor: u8, direction: Vec3, angles: Vec3) {
+        let count = ((f32::from(health) + f32::from(armor)) / 2.0).max(10.0);
+        self.damage.color = match (armor, health) {
+            (armor, health) if armor > health => [0.78, 0.39, 0.39],
+            (1.., _) => [0.86, 0.2, 0.2],
+            _ => [1.0, 0.0, 0.0],
+        };
+        self.damage.amount = (self.damage.amount + 3.0 * count / 255.0).min(0.6);
+        let (forward, right) = angle_vectors(angles);
+        let (direction, _) = direction.normalize();
+        let kick = [direction.dot(forward), direction.dot(right)].map(|d| count * d * HURT_KICK);
+        self.hurt = (kick, HURT_TIME);
+    }
+
+    /// The player picked something up.
+    pub fn flash(&mut self) {
+        self.bonus = Tint {
+            color: [0.84, 0.73, 0.27],
+            amount: 0.2,
+        };
+    }
+
+    pub fn kick(&mut self, degrees: f32) {
+        self.recoil = degrees;
+    }
+
+    /// Colors to put over the scene, with their opacity.
+    pub fn tints(&self) -> impl Iterator<Item = [f32; 4]> {
+        let tints = [&self.damage, &self.bonus].into_iter();
+        tints.filter(|tint| tint.amount > 0.0).map(
+            |Tint {
+                 color: [r, g, b],
+                 amount,
+             }| [*r, *g, *b, *amount],
+        )
+    }
+
     pub fn bob(&self) -> f32 {
         self.bob
     }
@@ -42,22 +99,32 @@ impl View {
         self.update_bob(motion, frame_time);
 
         let z = motion.origin[2];
-        if motion.on_ground && z > self.smooth_z {
-            self.smooth_z = (self.smooth_z + frame_time as f32 * STEP_SPEED)
+        let smooth_z = match self.smooth_z {
+            Some(smooth_z) if motion.on_ground && z > smooth_z => (smooth_z
+                + frame_time as f32 * STEP_SPEED)
                 .min(z)
-                .max(z - MAX_STEP_LAG);
-        } else {
-            self.smooth_z = z;
-        }
+                .max(z - MAX_STEP_LAG),
+            _ => z,
+        };
+        self.smooth_z = Some(smooth_z);
 
         let mut position = motion.origin + motion.view_offset;
-        position[2] += self.smooth_z - z + self.bob;
+        position[2] += smooth_z - z + self.bob;
         let mut angles = angles;
         angles[2] = if motion.dead {
             DEAD_ROLL
         } else {
             roll(angles, motion.velocity)
         };
+        let ([pitch, roll], left) = self.hurt;
+        let part = left / HURT_TIME;
+        angles[0] += pitch * part + self.recoil;
+        angles[2] += roll * part;
+        let seconds = frame_time as f32;
+        self.hurt.1 = (left - seconds).max(0.0);
+        self.recoil = (self.recoil + RECOIL_FADE * seconds).min(0.0);
+        self.damage.amount -= 0.6 * seconds;
+        self.bonus.amount -= 0.4 * seconds;
         Camera { position, angles }
     }
 

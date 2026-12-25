@@ -13,8 +13,8 @@ pub struct Mdl {
     /// the real one.
     pub scale: [f32; 3],
     pub origin: [f32; 3],
-    /// Turns around, like a weapon waiting to be picked up.
-    pub rotates: bool,
+    /// Bits, see [`flags`].
+    pub flags: u32,
     pub skin_size: [u32; 2],
     /// Palette indices, one image per skin.
     pub skins: Vec<Vec<u8>>,
@@ -22,6 +22,19 @@ pub struct Mdl {
     pub frames: Vec<Frame>,
     /// Positions of all vertices, with the number of their normal.
     pub poses: Vec<Vec<[u8; 4]>>,
+}
+
+/// How a model leaves a trail or moves on its own.
+pub mod flags {
+    pub const ROCKET: u32 = 1;
+    pub const GRENADE: u32 = 2;
+    pub const GIB: u32 = 4;
+    /// Turns around, like a weapon waiting to be picked up.
+    pub const ROTATES: u32 = 8;
+    pub const WIZARD_SPIKE: u32 = 16;
+    pub const ZOMBIE_GIB: u32 = 32;
+    pub const KNIGHT_SPIKE: u32 = 64;
+    pub const VORE_BALL: u32 = 128;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,7 +61,6 @@ fn count(value: i32, max: i32, name: &str) -> Result<usize> {
 
 impl Mdl {
     pub fn parse(data: &[u8]) -> Result<Self> {
-        const ROTATES: i32 = 8;
         let mut r = Reader::new(data);
         if &r.array::<4>()? != b"IDPO" || r.i32()? != 6 {
             return Err(Error::invalid("not a Quake model"));
@@ -131,7 +143,7 @@ impl Mdl {
         Ok(Self {
             scale,
             origin,
-            rotates: flags & ROTATES != 0,
+            flags: flags as u32,
             skin_size: [width as u32, height as u32],
             skins,
             triangles,

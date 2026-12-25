@@ -58,18 +58,30 @@ fn light_at(in: Fragment) -> vec3f {
     return sum * 2.0;
 }
 
+/// Light from explosions and the like. It falls off evenly and passes through
+/// walls, as in the original.
+fn moving_light_at(position: vec3f) -> vec3f {
+    var sum = vec3f(0.0);
+    for (var i = 0u; i < frame.light_count; i++) {
+        let light = frame.lights[i];
+        let strength = max(light.w - distance(position, light.xyz), 0.0);
+        sum += frame.light_colors[i].rgb * strength / 128.0;
+    }
+    return sum;
+}
+
 @fragment
 fn wall(in: Fragment) -> @location(0) vec4f {
     let color = sharp_sample(in.texel);
-    let lit = color.rgb * mix(light_at(in), vec3f(1.0), color.a);
-    return vec4f(with_fog(lit, in.position), 1.0);
+    let lit = color.rgb * mix(min(light_at(in) + moving_light_at(in.position), vec3f(2.0)), vec3f(1.0), color.a);
+    return vec4f(finish(lit, in.position), 1.0);
 }
 
 @fragment
 fn liquid(in: Fragment) -> @location(0) vec4f {
     let wave = sin(in.texel.yx * 0.125 + frame.time) * 8.0;
     let color = sharp_sample(in.texel + wave).rgb;
-    return vec4f(with_fog(color, in.position), in.alpha);
+    return vec4f(finish(color, in.position), in.alpha);
 }
 
 @fragment
@@ -80,5 +92,5 @@ fn sky(in: Fragment) -> @location(0) vec4f {
     let back = textureSampleLevel(base, wall_sampler, (at + frame.time * 8.0) / 128.0, 0.0);
     let front = textureSampleLevel(clouds, wall_sampler, (at + frame.time * 16.0) / 128.0, 0.0);
     let color = mix(back.rgb, front.rgb, front.a);
-    return vec4f(mix(color, frame.fog_color.rgb, frame.sky_fog), 1.0);
+    return vec4f(brighten(mix(color, frame.fog_color.rgb, frame.sky_fog)), 1.0);
 }

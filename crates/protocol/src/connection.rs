@@ -11,8 +11,9 @@ use crate::{
 
 /// Commands kept for prediction. More are only open when nothing arrives.
 const MAX_OPEN_COMMANDS: usize = 128;
-/// Commands repeated in every packet.
-const REPEATED: usize = 6;
+/// Commands repeated in every packet. They cover about 200 ms, in which packets
+/// can get lost or overtake each other.
+const REPEATED: usize = 16;
 
 /// News from the server.
 #[derive(Debug)]

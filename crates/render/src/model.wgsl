@@ -46,5 +46,5 @@ fn vertex(v: Vertex) -> Fragment {
 fn fragment(in: Fragment) -> @location(0) vec4f {
     let color = sharp_sample(in.texel);
     let lit = color.rgb * mix(in.light, vec3f(1.0), color.a);
-    return vec4f(with_fog(lit, in.position), 1.0);
+    return vec4f(finish(lit, in.position), 1.0);
 }

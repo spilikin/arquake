@@ -10,6 +10,8 @@ use pmove::{
     UserCmd, Vec3, player_move,
 };
 
+use protocol::effects;
+
 use crate::entity::{EntityInfo, flag, movetype, solid};
 use crate::{Dialect, Effect, Ent, Event, Inventory, PlayerInfo, Result, Server, WORLD};
 
@@ -73,7 +75,7 @@ impl Server {
         self.write_parameters(&inventory);
         self.call_with(self.vm.global(self.globals.ClientConnect), ent, WORLD)?;
         self.call_with(self.vm.global(self.globals.PutClientInServer), ent, WORLD)?;
-        self.collect_player_news();
+        self.collect_news();
         Ok(())
     }
 
@@ -138,7 +140,7 @@ impl Server {
     pub fn tick(&mut self, seconds: f64) -> Result<()> {
         self.frame_time = seconds;
         self.run_entities()?;
-        self.collect_player_news();
+        self.collect_news();
         Ok(())
     }
 
@@ -197,7 +199,15 @@ impl Server {
     }
 
     /// Things that the game leaves in fields for the engine to pass on.
-    pub(crate) fn collect_player_news(&mut self) {
+    pub(crate) fn collect_news(&mut self) {
+        for ent in 1..self.entities.len() {
+            let effects = self.num(ent, self.fields.effects) as u32;
+            if effects & effects::MUZZLE_FLASH != 0 && !self.is_free(ent) {
+                self.show(None, Effect::Muzzle(ent));
+                let others = effects & !effects::MUZZLE_FLASH;
+                self.set_num(ent, self.fields.effects, others as f32);
+            }
+        }
         for ent in 1..=self.players.len() {
             if self.is_free(ent) {
                 continue;

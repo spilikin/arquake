@@ -1,28 +1,44 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use pmove::Vec3;
+use protocol::EntityState;
 use render::Entity;
-use server::EntityState;
+
+use crate::library::LEVEL_MODELS;
 
 /// Monsters move and change their pose at this rate.
 const STEP_TIME: f64 = 0.1;
 /// Anything that jumps further in one step was teleported.
 const MAX_STEP: f32 = 100.0;
+/// More than this is only waiting if the clock is wrong.
+const MAX_WAITING: usize = 64;
 
-/// Smooths the movement of entities between the steps of the server.
+/// Smooths the movement of entities between the snapshots of the server.
 #[derive(Default)]
 pub struct Entities {
     tracks: HashMap<usize, Track>,
-    statics: Vec<EntityState>,
+    pub statics: Vec<EntityState>,
+    /// Snapshots from the future, with their times.
+    waiting: VecDeque<(f64, Vec<EntityState>)>,
+}
+
+/// An entity as it is to be drawn.
+pub struct Shown {
+    pub state: EntityState,
+    pub entity: Entity,
+    /// Where it was drawn before.
+    pub from: Vec3,
 }
 
 struct Track {
     state: EntityState,
+    /// When the state was reached.
+    time: f64,
+    /// Pose at the beginning of the last step, for things that move in steps.
     previous: Pose,
-    /// When the last step began, for things that move in steps.
-    stepped_at: f64,
     previous_frame: usize,
     frame_changed_at: f64,
+    drawn_at: Option<Vec3>,
 }
 
 #[derive(Clone, Copy)]
@@ -49,20 +65,28 @@ impl Pose {
     }
 }
 
+fn is_continuous(from: &EntityState, to: &EntityState) -> bool {
+    from.model == to.model && (to.origin - from.origin).length() <= MAX_STEP
+}
+
+fn progress(elapsed: f64) -> f32 {
+    (elapsed / STEP_TIME).clamp(0.0, 1.0) as f32
+}
+
 impl Track {
     fn new(state: EntityState, time: f64) -> Self {
         Self {
             previous: Pose::of(&state),
-            stepped_at: time,
+            time,
             previous_frame: state.frame,
             frame_changed_at: time - STEP_TIME,
             state,
+            drawn_at: None,
         }
     }
 
     fn update(&mut self, state: EntityState, time: f64) {
-        let jumped = (state.origin - self.state.origin).length() > MAX_STEP;
-        if state.model != self.state.model || jumped {
+        if !is_continuous(&self.state, &state) {
             *self = Self::new(state, time);
             return;
         }
@@ -71,38 +95,62 @@ impl Track {
             self.frame_changed_at = time;
         }
         if !state.steps {
-            self.previous = Pose::of(&self.state);
-        } else if state.origin != self.state.origin || state.angles != self.state.angles {
-            self.previous = self.pose(time, 1.0);
-            self.stepped_at = time;
+            self.time = time;
+        } else if Pose::of(&state) != Pose::of(&self.state) {
+            self.previous = self.glide(time);
+            self.time = time;
         }
         self.state = state;
     }
 
-    fn pose(&self, time: f64, blend: f32) -> Pose {
-        let amount = if self.state.steps {
-            progress(time - self.stepped_at)
-        } else {
-            blend
-        };
-        self.previous.blend(Pose::of(&self.state), amount)
+    fn glide(&self, time: f64) -> Pose {
+        self.previous
+            .blend(Pose::of(&self.state), progress(time - self.time))
+    }
+
+    fn pose(&self, time: f64, next: Option<(f64, &EntityState)>) -> Pose {
+        if self.state.steps {
+            return self.glide(time);
+        }
+        let now = Pose::of(&self.state);
+        match next.filter(|(_, next)| is_continuous(&self.state, next)) {
+            Some((until, next)) => {
+                let part = (time - self.time) / (until - self.time);
+                now.blend(Pose::of(next), part.clamp(0.0, 1.0) as f32)
+            }
+            None => now,
+        }
     }
 }
 
-fn progress(elapsed: f64) -> f32 {
-    (elapsed / STEP_TIME).clamp(0.0, 1.0) as f32
+impl PartialEq for Pose {
+    fn eq(&self, other: &Self) -> bool {
+        self.origin == other.origin && self.angles == other.angles
+    }
 }
 
 impl Entities {
-    /// Takes over the state after a step of the server.
-    pub fn update(&mut self, states: impl Iterator<Item = EntityState>, time: f64) {
-        self.statics.clear();
-        let mut tracks = HashMap::with_capacity(self.tracks.len());
+    pub fn new(statics: Vec<EntityState>) -> Self {
+        Self {
+            statics,
+            ..Self::default()
+        }
+    }
+
+    /// Takes over a snapshot. `time` is the server's.
+    pub fn add(&mut self, time: f64, states: Vec<EntityState>) {
+        self.waiting.push_back((time, states));
+        while self.waiting.len() > MAX_WAITING {
+            self.apply_next();
+        }
+    }
+
+    fn apply_next(&mut self) {
+        let Some((time, states)) = self.waiting.pop_front() else {
+            return;
+        };
+        let mut tracks = HashMap::with_capacity(states.len());
         for state in states {
-            if state.number == 0 {
-                self.statics.push(state);
-                continue;
-            }
             let number = state.number;
             let track = match self.tracks.remove(&number) {
                 Some(mut track) => {
@@ -116,29 +164,52 @@ impl Entities {
         self.tracks = tracks;
     }
 
-    /// `time` is the time to show, `blend` the progress from the step before
-    /// the last to the last one.
-    pub fn at(&self, time: f64, blend: f32) -> Vec<Entity> {
+    pub fn origin(&self, number: usize) -> Option<Vec3> {
+        let track = self.tracks.get(&number)?;
+        Some(track.drawn_at.unwrap_or(track.state.origin))
+    }
+
+    /// Everything as it was at a time of the server.
+    pub fn at(&mut self, time: f64) -> Vec<Shown> {
+        while self.waiting.front().is_some_and(|(t, _)| *t <= time) {
+            self.apply_next();
+        }
+        let next = self.waiting.front();
         let entity = |state: &EntityState, pose: Pose, previous_frame, blend| Entity {
-            model: state.model,
+            model: LEVEL_MODELS + state.model,
             origin: pose.origin,
             angles: pose.angles,
             frame: state.frame,
             previous_frame,
             blend,
             skin: state.skin,
+            colors: None,
             in_hand: false,
         };
-        let statics = self
+        let mut shown: Vec<Shown> = self
             .statics
             .iter()
-            .map(|state| entity(state, Pose::of(state), state.frame, 1.0));
-        let moving = self.tracks.values().map(|track| {
-            let frame_blend = progress(time - track.frame_changed_at);
-            let pose = track.pose(time, blend);
-            entity(&track.state, pose, track.previous_frame, frame_blend)
-        });
-        statics.chain(moving).collect()
+            .map(|state| Shown {
+                entity: entity(state, Pose::of(state), state.frame, 1.0),
+                from: state.origin,
+                state: state.clone(),
+            })
+            .collect();
+        shown.extend(self.tracks.iter_mut().map(|(&number, track)| {
+            let next = next.and_then(|(time, states)| {
+                let place = states.binary_search_by_key(&number, |s| s.number).ok()?;
+                Some((*time, &states[place]))
+            });
+            let pose = track.pose(time, next);
+            let from = track.drawn_at.replace(pose.origin);
+            let blend = progress(time - track.frame_changed_at);
+            Shown {
+                entity: entity(&track.state, pose, track.previous_frame, blend),
+                from: from.unwrap_or(pose.origin),
+                state: track.state.clone(),
+            }
+        }));
+        shown
     }
 }
 
@@ -151,37 +222,48 @@ mod tests {
             number: 5,
             model: 1,
             origin: Vec3::new(x, 0.0, 0.0),
-            angles: Vec3::ZERO,
-            frame: 0,
-            skin: 0,
             steps,
+            ..EntityState::default()
         }
     }
 
-    fn x_at(entities: &Entities, time: f64, blend: f32) -> f32 {
-        entities.at(time, blend)[0].origin[0]
+    fn x_at(entities: &mut Entities, time: f64) -> f32 {
+        entities.at(time)[0].entity.origin[0]
     }
 
     #[test]
     fn monsters_glide_and_doors_follow_the_server() {
         let mut entities = Entities::default();
-        entities.update([state(0.0, true)].into_iter(), 1.0);
-        entities.update([state(8.0, true)].into_iter(), 2.0);
-        assert_eq!(x_at(&entities, 2.0, 0.0), 0.0);
-        assert!((x_at(&entities, 2.05, 0.0) - 4.0).abs() < 0.01);
-        assert_eq!(x_at(&entities, 3.0, 0.0), 8.0);
+        entities.add(1.0, vec![state(0.0, true)]);
+        entities.add(2.0, vec![state(8.0, true)]);
+        assert_eq!(x_at(&mut entities, 2.0), 0.0);
+        assert!((x_at(&mut entities, 2.05) - 4.0).abs() < 0.01);
+        assert_eq!(x_at(&mut entities, 3.0), 8.0);
 
         let mut entities = Entities::default();
-        entities.update([state(0.0, false)].into_iter(), 1.0);
-        entities.update([state(8.0, false)].into_iter(), 1.013);
-        assert_eq!(x_at(&entities, 1.013, 0.25), 2.0);
+        entities.add(1.0, vec![state(0.0, false)]);
+        entities.add(1.5, vec![state(8.0, false)]);
+        assert_eq!(x_at(&mut entities, 1.125), 2.0);
+        assert_eq!(x_at(&mut entities, 1.5), 8.0);
     }
 
     #[test]
     fn teleports_are_not_smoothed() {
+        for steps in [true, false] {
+            let mut entities = Entities::default();
+            entities.add(1.0, vec![state(0.0, steps)]);
+            entities.add(2.0, vec![state(900.0, steps)]);
+            assert_eq!(x_at(&mut entities, 1.9), 0.0);
+            assert_eq!(x_at(&mut entities, 2.0), 900.0);
+        }
+    }
+
+    #[test]
+    fn entities_that_are_gone_vanish_in_time() {
         let mut entities = Entities::default();
-        entities.update([state(0.0, true)].into_iter(), 1.0);
-        entities.update([state(900.0, true)].into_iter(), 2.0);
-        assert_eq!(x_at(&entities, 2.0, 0.0), 900.0);
+        entities.add(1.0, vec![state(0.0, false)]);
+        entities.add(2.0, vec![]);
+        assert_eq!(entities.at(1.5).len(), 1);
+        assert!(entities.at(2.0).is_empty());
     }
 }

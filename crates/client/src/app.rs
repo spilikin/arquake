@@ -1,38 +1,40 @@
 use std::error::Error;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use render::Renderer;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{
-    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
-};
+use winit::event::{DeviceEvent, DeviceId, KeyEvent, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::game::{Game, Input};
+use crate::client::Client;
 use crate::options::Options;
+use crate::settings::Button;
 
-/// What the game code understands as "next weapon" and "previous weapon".
-const NEXT_WEAPON: u8 = 10;
-const PREVIOUS_WEAPON: u8 = 12;
+/// A hidden window is not drawn. After this time without drawing, a game with
+/// others goes on anyway.
+const MAX_PAUSE: Duration = Duration::from_millis(40);
+/// Trackpads report pixels. This many are one step of a wheel.
+const PIXELS_PER_STEP: f64 = 30.0;
 
-pub fn run(game: Game, options: &Options) -> Result<(), Box<dyn Error>> {
+pub fn run(mut client: Client, options: &Options) -> Result<(), Box<dyn Error>> {
+    client.settings.fullscreen |= options.fullscreen;
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
-        game,
-        title: format!("arquake: {}", options.map),
-        fullscreen: options.fullscreen,
+        client,
         screen: None,
-        input: Input::default(),
-        captured: false,
+        is_focused: false,
+        is_captured: false,
+        scrolled: 0.0,
         last_frame: Instant::now(),
         error: None,
     };
     event_loop.run_app(&mut app)?;
+    app.client.close();
     app.error.map_or(Ok(()), Err)
 }
 
@@ -42,28 +44,30 @@ struct Screen {
 }
 
 struct App {
-    game: Game,
-    title: String,
-    fullscreen: bool,
+    client: Client,
     screen: Option<Screen>,
-    input: Input,
-    /// Whether the mouse steers the view.
-    captured: bool,
+    is_focused: bool,
+    /// Whether the mouse is held in the window.
+    is_captured: bool,
+    /// Part of a wheel step.
+    scrolled: f64,
     last_frame: Instant,
     error: Option<Box<dyn Error>>,
+}
+
+fn fullscreen(on: bool) -> Option<Fullscreen> {
+    on.then_some(Fullscreen::Borderless(None))
 }
 
 impl App {
     fn open(&self, event_loop: &ActiveEventLoop) -> Result<Screen, Box<dyn Error>> {
         let attributes = Window::default_attributes()
-            .with_title(&self.title)
+            .with_title("arquake")
             .with_inner_size(LogicalSize::new(1280, 800))
-            .with_fullscreen(self.fullscreen.then_some(Fullscreen::Borderless(None)));
+            .with_fullscreen(fullscreen(self.client.settings.fullscreen));
         let window = Arc::new(event_loop.create_window(attributes)?);
         let mut renderer = Renderer::for_window(window.clone(), window.inner_size().into())?;
-        self.game
-            .library()
-            .show(self.game.server(), &mut renderer)?;
+        renderer.load_pictures(self.client.pictures())?;
         Ok(Screen { window, renderer })
     }
 
@@ -72,80 +76,86 @@ impl App {
         event_loop.exit();
     }
 
-    fn capture_mouse(&mut self, capture: bool) {
-        let Some(screen) = &self.screen else {
+    /// Brings the window in line with what the client wants.
+    fn update_window(&mut self) {
+        let Some(Screen { window, .. }) = &self.screen else {
             return;
         };
-        let mode = if capture {
-            CursorGrabMode::Locked
-        } else {
-            CursorGrabMode::None
+        let is_wanted = self.is_focused && self.client.wants_mouse();
+        if is_wanted != self.is_captured {
+            let mode = if is_wanted {
+                CursorGrabMode::Locked
+            } else {
+                CursorGrabMode::None
+            };
+            // A refused grab is not fatal, the next frame tries again.
+            if window.set_cursor_grab(mode).is_ok() {
+                self.is_captured = is_wanted;
+                window.set_cursor_visible(!is_wanted);
+            }
+        }
+        let is_fullscreen = self.client.settings.fullscreen;
+        if window.fullscreen().is_some() != is_fullscreen {
+            window.set_fullscreen(fullscreen(is_fullscreen));
+        }
+    }
+
+    fn press(&mut self, button: Button, is_down: bool) {
+        self.client.press(button, is_down, false, None);
+    }
+
+    fn press_key(&mut self, event: &KeyEvent) {
+        let PhysicalKey::Code(key) = event.physical_key else {
+            return;
         };
-        // A refused grab is not fatal, the next click tries again.
-        self.captured = screen.window.set_cursor_grab(mode).is_ok() && capture;
-        screen.window.set_cursor_visible(!self.captured);
+        let is_down = event.state.is_pressed();
+        if key == KeyCode::F11 {
+            if is_down && !event.repeat {
+                self.client.settings.fullscreen = !self.client.settings.fullscreen;
+            }
+            return;
+        }
+        let text = event.text.as_deref();
+        self.client
+            .press(Button::Key(key), is_down, event.repeat, text);
     }
 
-    fn press(&mut self, event_loop: &ActiveEventLoop, key: KeyCode, down: bool, repeat: bool) {
-        match key {
-            KeyCode::KeyW | KeyCode::ArrowUp => self.input.forward = down,
-            KeyCode::KeyS | KeyCode::ArrowDown => self.input.back = down,
-            KeyCode::KeyA | KeyCode::ArrowLeft => self.input.left = down,
-            KeyCode::KeyD | KeyCode::ArrowRight => self.input.right = down,
-            KeyCode::Space => self.input.jump = down,
-            KeyCode::KeyC => self.input.sink = down,
-            _ if !down || repeat => {}
-            KeyCode::KeyF => self.game.toggle_flying(),
-            KeyCode::KeyV => self.game.show_speed = !self.game.show_speed,
-            KeyCode::KeyR => {
-                if let Err(e) = self.game.restart() {
-                    self.fail(event_loop, e);
-                }
-            }
-            KeyCode::Digit1 => self.game.select(1),
-            KeyCode::Digit2 => self.game.select(2),
-            KeyCode::Digit3 => self.game.select(3),
-            KeyCode::Digit4 => self.game.select(4),
-            KeyCode::Digit5 => self.game.select(5),
-            KeyCode::Digit6 => self.game.select(6),
-            KeyCode::Digit7 => self.game.select(7),
-            KeyCode::Digit8 => self.game.select(8),
-            KeyCode::Escape => event_loop.exit(),
-            KeyCode::F11 => {
-                if let Some(Screen { window, .. }) = &self.screen {
-                    let next = match window.fullscreen() {
-                        Some(_) => None,
-                        None => Some(Fullscreen::Borderless(None)),
-                    };
-                    window.set_fullscreen(next);
-                }
-            }
-            _ => {}
+    fn scroll(&mut self, delta: MouseScrollDelta) {
+        self.scrolled += match delta {
+            MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+            MouseScrollDelta::PixelDelta(by) => by.y / PIXELS_PER_STEP,
+        };
+        while self.scrolled.abs() >= 1.0 {
+            let button = if self.scrolled > 0.0 {
+                Button::WheelUp
+            } else {
+                Button::WheelDown
+            };
+            self.scrolled -= self.scrolled.signum();
+            self.press(button, true);
+            self.press(button, false);
         }
     }
 
-    fn draw(&mut self, event_loop: &ActiveEventLoop) {
+    fn elapsed(&mut self) -> f64 {
         let now = Instant::now();
-        let frame_time = (now - self.last_frame).as_secs_f64();
+        let elapsed = (now - self.last_frame).as_secs_f64();
         self.last_frame = now;
-        if let Err(e) = self.try_draw(frame_time) {
-            self.fail(event_loop, e);
-        }
+        elapsed
     }
 
-    fn try_draw(&mut self, frame_time: f64) -> Result<(), Box<dyn Error>> {
-        let frame = self.game.advance(frame_time, self.input)?;
-        let level_changed = self.game.take_level_change();
+    fn draw(&mut self) -> Result<(), Box<dyn Error>> {
+        let frame_time = self.elapsed();
+        self.client.advance(frame_time);
         let Some(screen) = &mut self.screen else {
             return Ok(());
         };
-        let server = self.game.server();
-        if level_changed {
-            self.game.library().show(server, &mut screen.renderer)?;
+        if self.client.update(&mut screen.renderer)? {
             // Loading does not count as play time.
             self.last_frame = Instant::now();
         }
-        Ok(screen.renderer.draw(server.map(), &frame)?)
+        self.client.draw(&mut screen.renderer, frame_time)?;
+        Ok(())
     }
 }
 
@@ -157,7 +167,6 @@ impl ApplicationHandler for App {
         match self.open(event_loop) {
             Ok(screen) => {
                 self.screen = Some(screen);
-                self.game.take_level_change();
                 self.last_frame = Instant::now();
             }
             Err(e) => self.fail(event_loop, e),
@@ -173,52 +182,43 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(focused) => {
-                // Key releases are not reported while another window has focus.
-                self.input = Input::default();
-                self.capture_mouse(focused);
+                self.is_focused = focused;
+                self.client.release_all();
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
-                // The first click only takes hold of the mouse.
-                if self.captured {
-                    self.input.attack = state == ElementState::Pressed;
-                } else {
-                    self.capture_mouse(true);
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(button) = Button::of_mouse(button) {
+                    self.press(button, state.is_pressed());
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } if self.captured => {
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
-                    MouseScrollDelta::PixelDelta(by) => by.y,
-                };
-                if lines != 0.0 {
-                    let up = lines > 0.0;
-                    let impulse = if up { NEXT_WEAPON } else { PREVIOUS_WEAPON };
-                    self.game.select(impulse);
+            WindowEvent::MouseWheel { delta, .. } => self.scroll(delta),
+            WindowEvent::KeyboardInput { event, .. } => self.press_key(&event),
+            WindowEvent::RedrawRequested => {
+                if let Err(e) = self.draw() {
+                    self.fail(event_loop, e);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(key) = event.physical_key {
-                    self.press(event_loop, key, event.state.is_pressed(), event.repeat);
-                }
-            }
-            WindowEvent::RedrawRequested => self.draw(event_loop),
             _ => {}
         }
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
-            && self.captured
+            && self.is_captured
         {
-            self.game.turn(dx, dy);
+            self.client.turn(dx, dy);
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.client.is_over {
+            event_loop.exit();
+            return;
+        }
+        self.update_window();
+        if self.last_frame.elapsed() > MAX_PAUSE && self.client.is_shared() {
+            let elapsed = self.elapsed();
+            self.client.advance(elapsed);
+        }
         if let Some(screen) = &self.screen {
             screen.window.request_redraw();
         }

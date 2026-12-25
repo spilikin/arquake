@@ -18,11 +18,20 @@ impl Server {
             angles: self.vec(ent, f.angles),
             frame: self.num(ent, f.frame) as usize,
             skin: self.num(ent, f.skin) as usize,
-            effects: self.num(ent, f.effects) as u32,
+            effects: self.lights_of(ent),
             colors: self.num(ent, f.colormap) as usize,
             steps: self.movetype(ent) == movetype::STEP,
             is_solid: self.solid(ent) == solid::BSP
                 || (self.is_player(ent) && self.solid(ent) == solid::SLIDE_BOX),
+        }
+    }
+
+    /// The two games number their colored lights differently.
+    fn lights_of(&self, ent: Ent) -> u32 {
+        let effects = self.num(ent, self.fields.effects) as u32;
+        match self.dialect {
+            Dialect::Quake => effects,
+            Dialect::QuakeWorld => effects & 0xf | (effects >> 2 & 0x30),
         }
     }
 

@@ -1,36 +1,61 @@
 use std::path::PathBuf;
 
 use pmove::Vec3;
+use protocol::Mode;
 use render::Camera;
+use server::Settings as Rules;
 
 pub const USAGE: &str = "\
 usage: arquake [options]
 
-  --basedir DIR        Quake directory with id1 inside (default: gamedata)
-  --map NAME           map to load (default: e1m1)
+Without --map, --host or --join, the game starts with its menu.
+
+  --map NAME           play this map alone
   --skill N            0 easy, 1 normal, 2 hard, 3 nightmare (default: 1)
-  --deathmatch         deathmatch items, no monsters; runs qwprogs.dat
-                       from the game directory if present
+
+  --join ADDRESS       join a game on another computer
+  --host               let others join, together with --map
+  --dedicated          only run the server, without window and own player
+  --coop               play together (default for --host)
+  --deathmatch         play against each other; runs qwprogs.dat from the
+                       game directory if present
+  --players N          places in the game (default: 8)
+  --frags N            points that end a level of a deathmatch
+  --minutes N          time that ends a level of a deathmatch
+  --port N             port for others to join (default: 27500)
+
+  --basedir DIR        Quake directory with id1 inside (default: gamedata)
   --original           use the original maps even if the rerelease is present
   --fullscreen         start in fullscreen
+  --silent             no sound
+
   --screenshot FILE    write a PNG instead of opening a window
+  --press KEYS         buttons to press before the screenshot, by the names in
+                       settings.txt, separated by commas
+  --wait SECONDS       time to play before the screenshot (default: 1)
   --position X,Y,Z     camera for the screenshot
   --angles PITCH,YAW   camera for the screenshot
-  --benchmark          measure drawing times on this map and quit
-
-keys: WASD move, mouse look, left button attack, 1 to 8 or wheel weapons,
-      Space jump, C sink, F fly, R restart level, V speed display,
-      F11 fullscreen, Esc quit";
+  --benchmark          measure drawing times on this map and quit";
 
 pub struct Options {
     basedir: PathBuf,
     original: bool,
-    pub map: String,
-    pub skill: u8,
-    pub deathmatch: bool,
+    map: Option<String>,
+    skill: u8,
+    mode: Option<Mode>,
+    max_players: usize,
+    frag_limit: u32,
+    time_limit: u32,
+    pub host: bool,
+    pub dedicated: bool,
+    pub join: Option<String>,
+    pub port: Option<u16>,
     pub benchmark: bool,
     pub fullscreen: bool,
+    pub silent: bool,
     pub screenshot: Option<PathBuf>,
+    pub press: Vec<String>,
+    pub wait: f64,
     position: Option<Vec3>,
     angles: Option<Vec3>,
 }
@@ -41,12 +66,22 @@ impl Options {
         let mut options = Self {
             basedir: "gamedata".into(),
             original: false,
-            map: "e1m1".into(),
+            map: None,
             skill: 1,
-            deathmatch: false,
+            mode: None,
+            max_players: 8,
+            frag_limit: 0,
+            time_limit: 0,
+            host: false,
+            dedicated: false,
+            join: None,
+            port: None,
             benchmark: false,
             fullscreen: false,
+            silent: false,
             screenshot: None,
+            press: Vec::new(),
+            wait: 1.0,
             position: None,
             angles: None,
         };
@@ -55,18 +90,26 @@ impl Options {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
                 "--basedir" => options.basedir = value()?.into(),
-                "--map" => options.map = value()?,
-                "--skill" => {
-                    options.skill = match value()?.parse() {
-                        Ok(skill @ 0..=3) => skill,
-                        _ => return Err("--skill needs a number from 0 to 3".into()),
-                    };
+                "--map" => options.map = Some(value()?),
+                "--skill" => options.skill = number(&arg, &value()?, 0, 3)?,
+                "--join" => options.join = Some(value()?),
+                "--host" => options.host = true,
+                "--dedicated" => options.dedicated = true,
+                "--coop" => options.mode = Some(Mode::Coop),
+                "--deathmatch" => options.mode = Some(Mode::Deathmatch),
+                "--players" => {
+                    options.max_players = number(&arg, &value()?, 1, protocol::MAX_PLAYERS)?;
                 }
+                "--frags" => options.frag_limit = number(&arg, &value()?, 0, 1000)?,
+                "--minutes" => options.time_limit = number(&arg, &value()?, 0, 1000)?,
+                "--port" => options.port = Some(number(&arg, &value()?, 1, u16::MAX)?),
                 "--benchmark" => options.benchmark = true,
-                "--deathmatch" => options.deathmatch = true,
                 "--original" => options.original = true,
                 "--fullscreen" => options.fullscreen = true,
+                "--silent" => options.silent = true,
                 "--screenshot" => options.screenshot = Some(value()?.into()),
+                "--press" => options.press = value()?.split(',').map(String::from).collect(),
+                "--wait" => options.wait = number(&arg, &value()?, 0.0, 600.0)?,
                 "--position" => {
                     let [x, y, z] = numbers(&value()?)?;
                     options.position = Some(Vec3::new(x, y, z));
@@ -79,15 +122,49 @@ impl Options {
                 _ => return Err(format!("unknown option {arg}")),
             }
         }
+        if options.join.is_some() && (options.host || options.dedicated || options.map.is_some()) {
+            return Err("--join cannot be combined with --host, --dedicated or --map".into());
+        }
         Ok(Some(options))
     }
 
-    pub fn game_dir(&self) -> PathBuf {
+    /// The game directory, then that of the other edition.
+    pub fn game_dirs(&self) -> (PathBuf, PathBuf) {
         let rerelease = self.basedir.join("rerelease/id1");
+        let original = self.basedir.join("id1");
         if !self.original && rerelease.is_dir() {
-            rerelease
+            (rerelease, original)
         } else {
-            self.basedir.join("id1")
+            (original, rerelease)
+        }
+    }
+
+    /// The map to start with, unless the menu should come first.
+    pub fn map(&self) -> Option<String> {
+        let is_needed = self.host || self.dedicated || self.benchmark || self.mode.is_some();
+        let default = match self.mode {
+            Some(Mode::Deathmatch) => "e1m7",
+            _ if self.benchmark => "e1m1",
+            _ => "start",
+        };
+        let default = is_needed.then(|| default.into());
+        self.map.clone().or(default)
+    }
+
+    pub fn rules(&self, is_registered: bool) -> Rules {
+        let is_shared = self.host || self.dedicated;
+        let mode = match self.mode {
+            Some(mode) => mode,
+            None if is_shared => Mode::Coop,
+            None => Mode::Single,
+        };
+        Rules {
+            skill: self.skill,
+            mode,
+            max_players: if is_shared { self.max_players } else { 1 },
+            frag_limit: self.frag_limit,
+            time_limit: self.time_limit,
+            registered: is_registered,
         }
     }
 
@@ -104,6 +181,14 @@ impl Options {
     pub fn moves_camera(&self) -> bool {
         self.position.is_some() || self.angles.is_some()
     }
+}
+
+fn number<T>(option: &str, text: &str, from: T, to: T) -> Result<T, String>
+where
+    T: std::str::FromStr + PartialOrd + std::fmt::Display,
+{
+    let number = text.parse().ok().filter(|n| (&from..=&to).contains(&n));
+    number.ok_or_else(|| format!("{option} needs a number from {from} to {to}"))
 }
 
 fn numbers<const N: usize>(text: &str) -> Result<[f32; N], String> {

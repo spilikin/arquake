@@ -1,0 +1,555 @@
+//! The menus, with the original pictures.
+//!
+//! Layout derived from Quake's menu.c, Copyright (C) 1996-1997 Id Software,
+//! Inc.
+
+use protocol::{Mode, PlayerInfo};
+use winit::keyboard::KeyCode;
+
+use crate::audio::OwnSound;
+use crate::hud::cloth_color;
+use crate::library::Library;
+use crate::pictures::{CHAR, Canvas, Font};
+use crate::settings::{ACTIONS, Button, Settings};
+
+pub const NUM_SLOTS: usize = 12;
+const NUM_HELP_PAGES: usize = 6;
+const NUM_COLORS: u8 = 14;
+const MAX_ADDRESS: usize = 40;
+const MAX_NAME: usize = 15;
+
+const WIDTH: f32 = 320.0;
+const HEIGHT: f32 = 200.0;
+/// Distance of the large items.
+const LARGE_ROW: f32 = 20.0;
+/// Rows of a list that are visible at once.
+const LIST_ROWS: usize = 17;
+
+const DEATHMATCH_MAPS: [&str; 7] = ["dm1", "dm2", "dm3", "dm4", "dm5", "dm6", "e1m7"];
+const FREE_DEATHMATCH_MAPS: [&str; 4] = ["e1m1", "e1m2", "e1m5", "e1m7"];
+const COOP_MAPS: [&str; 5] = ["start", "e1m1", "e2m1", "e3m1", "e4m1"];
+const FREE_COOP_MAPS: [&str; 2] = ["start", "e1m1"];
+const PLAYER_LIMITS: [usize; 4] = [2, 4, 8, 16];
+const FRAG_LIMITS: [u32; 5] = [0, 10, 20, 50, 100];
+const TIME_LIMITS: [u32; 5] = [0, 5, 10, 20, 30];
+
+/// What the menu wants from the rest of the program.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    Close,
+    NewGame,
+    Load(usize),
+    Save(usize),
+    Join(String),
+    Host(HostChoice),
+    /// The settings were changed.
+    Apply,
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostChoice {
+    pub mode: Mode,
+    pub map: String,
+    pub max_players: usize,
+    pub frag_limit: u32,
+    pub time_limit: u32,
+}
+
+/// What the menu needs to know.
+pub struct Context<'a> {
+    pub library: &'a Library,
+    pub settings: &'a mut Settings,
+    /// Descriptions of the saved games.
+    pub slots: &'a [Option<String>],
+    pub can_save: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Main,
+    Single,
+    Load,
+    Save,
+    Multi,
+    Join,
+    Host,
+    Setup,
+    Options,
+    Keys,
+    Help,
+    Quit,
+}
+
+pub struct Menu {
+    page: Page,
+    /// The selected row of each page that was left, to return to it.
+    path: Vec<(Page, usize)>,
+    row: usize,
+    /// Number of the selected value per row when hosting.
+    host: [usize; 5],
+    help_page: usize,
+    address: String,
+    player: PlayerInfo,
+    /// The next button is for the selected action.
+    is_binding: bool,
+    notice: Option<String>,
+    pub sounds: Vec<OwnSound>,
+}
+
+impl Menu {
+    pub fn new(settings: &Settings) -> Self {
+        Self {
+            page: Page::Main,
+            path: Vec::new(),
+            row: 0,
+            host: [0, 0, 1, 0, 0],
+            help_page: 0,
+            address: settings.address.clone(),
+            player: settings.player.clone(),
+            is_binding: false,
+            notice: None,
+            sounds: Vec::new(),
+        }
+    }
+
+    pub fn with_notice(settings: &Settings, notice: String) -> Self {
+        Self {
+            notice: Some(notice),
+            ..Self::new(settings)
+        }
+    }
+
+    fn rows(&self) -> usize {
+        match self.page {
+            Page::Main => 5,
+            Page::Single | Page::Multi => 3,
+            Page::Load | Page::Save => NUM_SLOTS,
+            Page::Join | Page::Quit | Page::Help => 1,
+            Page::Host => 6,
+            Page::Setup => 4,
+            Page::Options => 9,
+            Page::Keys => ACTIONS.len(),
+        }
+    }
+
+    fn open(&mut self, page: Page) {
+        self.path.push((self.page, self.row));
+        self.page = page;
+        self.row = 0;
+        self.sounds.push(OwnSound::MenuSelect);
+    }
+
+    fn back(&mut self, ctx: &mut Context) -> Option<Request> {
+        self.sounds.push(OwnSound::MenuSelect);
+        let request = match self.page {
+            Page::Main => Some(Request::Close),
+            Page::Setup => {
+                self.player = std::mem::take(&mut self.player).cleaned();
+                ctx.settings.player = self.player.clone();
+                Some(Request::Apply)
+            }
+            Page::Options | Page::Keys => Some(Request::Apply),
+            _ => None,
+        };
+        if let Some((page, row)) = self.path.pop() {
+            (self.page, self.row) = (page, row);
+        }
+        request
+    }
+
+    /// Handles a pressed button. `text` is what it types.
+    pub fn press(
+        &mut self,
+        button: Button,
+        text: Option<&str>,
+        ctx: &mut Context,
+    ) -> Option<Request> {
+        if self.notice.take().is_some() {
+            return None;
+        }
+        if self.is_binding {
+            self.is_binding = false;
+            if button != Button::Key(KeyCode::Escape) {
+                ctx.settings.bind(ACTIONS[self.row].0, button);
+            }
+            return None;
+        }
+        if self.page == Page::Quit && button == Button::Key(KeyCode::KeyY) {
+            return Some(Request::Quit);
+        }
+        if self.edit(button, text) {
+            return None;
+        }
+        let rows = self.rows();
+        let mut step = |by: usize| {
+            self.row = (self.row + by) % rows;
+            self.sounds.push(OwnSound::MenuMove);
+        };
+        match button {
+            Button::Key(KeyCode::Escape) | Button::MouseRight => return self.back(ctx),
+            Button::Key(KeyCode::ArrowDown) | Button::WheelDown => step(1),
+            Button::Key(KeyCode::ArrowUp) | Button::WheelUp => step(rows - 1),
+            Button::Key(KeyCode::ArrowLeft) => self.change(-1, ctx),
+            Button::Key(KeyCode::ArrowRight) => self.change(1, ctx),
+            Button::Key(KeyCode::Backspace | KeyCode::Delete) if self.page == Page::Keys => {
+                ctx.settings.unbind(ACTIONS[self.row].0);
+            }
+            Button::Key(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
+            | Button::MouseLeft => return self.select(ctx),
+            _ => {}
+        }
+        None
+    }
+
+    /// Types into the selected field, if there is one.
+    fn edit(&mut self, button: Button, text: Option<&str>) -> bool {
+        let (field, max) = match (self.page, self.row) {
+            (Page::Join, 0) => (&mut self.address, MAX_ADDRESS),
+            (Page::Setup, 0) => (&mut self.player.name, MAX_NAME),
+            _ => return false,
+        };
+        if button == Button::Key(KeyCode::Backspace) {
+            field.pop();
+            return true;
+        }
+        let typed = text.unwrap_or("").chars();
+        let typed: Vec<char> = typed.filter(|c| (' '..='~').contains(c)).collect();
+        for &c in &typed {
+            if field.len() < max {
+                field.push(c);
+            }
+        }
+        !typed.is_empty()
+    }
+
+    fn select(&mut self, ctx: &mut Context) -> Option<Request> {
+        let pages = match self.page {
+            Page::Main => &[
+                Page::Single,
+                Page::Multi,
+                Page::Options,
+                Page::Help,
+                Page::Quit,
+            ][..],
+            Page::Multi => &[Page::Join, Page::Host, Page::Setup][..],
+            Page::Single if self.row > 0 => &[Page::Single, Page::Load, Page::Save][..],
+            Page::Options if self.row == 0 => &[Page::Keys][..],
+            _ => &[],
+        };
+        if let Some(&page) = pages.get(self.row) {
+            if page == Page::Save && !ctx.can_save {
+                self.notice = Some("You can only save while\nyou play alone.".into());
+            } else {
+                self.open(page);
+            }
+            return None;
+        }
+        let request = match self.page {
+            Page::Single => Request::NewGame,
+            Page::Load => {
+                ctx.slots.get(self.row)?.as_ref()?;
+                Request::Load(self.row)
+            }
+            Page::Save => Request::Save(self.row),
+            Page::Join if self.address.trim().is_empty() => return None,
+            Page::Join => Request::Join(self.address.trim().into()),
+            Page::Host if self.row == 5 => Request::Host(self.host_choice(ctx.library)),
+            Page::Quit => Request::Quit,
+            Page::Setup if self.row == 3 => return self.back(ctx),
+            Page::Keys => {
+                self.is_binding = true;
+                return None;
+            }
+            _ => {
+                self.change(1, ctx);
+                return None;
+            }
+        };
+        self.sounds.push(OwnSound::MenuSelect);
+        Some(request)
+    }
+
+    fn maps(&self, library: &Library) -> &'static [&'static str] {
+        match (self.host[0] == 1, library.is_registered) {
+            (true, true) => &DEATHMATCH_MAPS,
+            (true, false) => &FREE_DEATHMATCH_MAPS,
+            (false, true) => &COOP_MAPS,
+            (false, false) => &FREE_COOP_MAPS,
+        }
+    }
+
+    fn host_choice(&self, library: &Library) -> HostChoice {
+        let [mode, map, players, frags, time] = self.host;
+        HostChoice {
+            mode: [Mode::Coop, Mode::Deathmatch][mode],
+            map: self.maps(library)[map].into(),
+            max_players: PLAYER_LIMITS[players],
+            frag_limit: FRAG_LIMITS[frags],
+            time_limit: TIME_LIMITS[time],
+        }
+    }
+
+    /// Changes the value in the selected row.
+    fn change(&mut self, by: isize, ctx: &mut Context) {
+        let turn = |value: usize, len: usize| (value as isize + by).rem_euclid(len as isize);
+        let slide = |value: &mut f32, step: f32, from: f32, to: f32| {
+            let steps = ((*value - from) / step).round() + by as f32;
+            *value = (from + steps * step).clamp(from, to);
+        };
+        let row = self.row;
+        match self.page {
+            Page::Host if row < self.host.len() => {
+                let lens = [
+                    2,
+                    self.maps(ctx.library).len(),
+                    PLAYER_LIMITS.len(),
+                    FRAG_LIMITS.len(),
+                    TIME_LIMITS.len(),
+                ];
+                self.host[row] = turn(self.host[row], lens[row]) as usize;
+                if row == 0 {
+                    self.host[1] = 0;
+                }
+            }
+            Page::Setup if row == 1 || row == 2 => {
+                let color = if row == 1 {
+                    &mut self.player.shirt
+                } else {
+                    &mut self.player.pants
+                };
+                *color = turn(usize::from(*color), usize::from(NUM_COLORS)) as u8;
+            }
+            Page::Options => {
+                let s = &mut *ctx.settings;
+                match row {
+                    1 => slide(&mut s.sensitivity, 0.5, 0.5, 15.0),
+                    2 => s.invert_mouse = !s.invert_mouse,
+                    3 => s.always_run = !s.always_run,
+                    4 => slide(&mut s.volume, 0.1, 0.0, 1.0),
+                    5 => slide(&mut s.brightness, 0.1, 0.0, 1.0),
+                    6 => slide(&mut s.fov, 5.0, 60.0, 130.0),
+                    7 => s.show_speed = !s.show_speed,
+                    8 => s.fullscreen = !s.fullscreen,
+                    _ => return,
+                }
+            }
+            Page::Help => {
+                self.help_page = turn(self.help_page, NUM_HELP_PAGES) as usize;
+            }
+            _ => return,
+        }
+        self.sounds.push(OwnSound::MenuMove);
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, ctx: &Context, time: f64) {
+        let mut pen = Pen {
+            left: canvas.centered(WIDTH),
+            top: ((canvas.height - HEIGHT) / 2.0).floor().max(0.0),
+            canvas,
+            time,
+        };
+        if let Some(notice) = &self.notice {
+            return pen.message(notice);
+        }
+        match self.page {
+            Page::Main => pen.large("ttl_main", "mainmenu", self.row),
+            Page::Single => pen.large("ttl_sgl", "sp_menu", self.row),
+            Page::Multi => pen.large("p_multi", "mp_menu", self.row),
+            Page::Load | Page::Save => {
+                pen.title(if self.page == Page::Load {
+                    "p_load"
+                } else {
+                    "p_save"
+                });
+                for i in 0..NUM_SLOTS {
+                    let slot = ctx.slots.get(i).and_then(Option::as_deref);
+                    pen.text(
+                        slot.unwrap_or("- empty -"),
+                        56.0,
+                        32 + 8 * i as i32,
+                        Font::Bronze,
+                    );
+                }
+                pen.cursor(40.0, 32 + 8 * self.row as i32);
+            }
+            Page::Join => {
+                pen.title("p_multi");
+                pen.text("Address of the server", 60.0, 48, Font::Bronze);
+                pen.field(&self.address, 24.0, 64, 32, true);
+                pen.text("Enter joins, Esc goes back", 60.0, 96, Font::White);
+            }
+            Page::Host => self.draw_host(&mut pen, ctx),
+            Page::Setup => self.draw_setup(&mut pen, ctx),
+            Page::Options => draw_options(&mut pen, ctx.settings, self.row),
+            Page::Keys => self.draw_keys(&mut pen, ctx.settings),
+            Page::Help => pen.picture(&format!("help{}", self.help_page), 0.0, 0.0),
+            Page::Quit => pen.message("Do you really want to quit?\n\nPress Y or Enter to quit."),
+        }
+    }
+
+    fn draw_host(&self, pen: &mut Pen, ctx: &Context) {
+        let choice = self.host_choice(ctx.library);
+        let limit = |n: u32, unit: &str| match n {
+            0 => "none".into(),
+            n => format!("{n} {unit}"),
+        };
+        let mode = match choice.mode {
+            Mode::Deathmatch => "deathmatch",
+            _ => "cooperative",
+        };
+        let rows = [
+            ("Game", mode.into()),
+            ("Map", choice.map),
+            ("Players", choice.max_players.to_string()),
+            ("Frag limit", limit(choice.frag_limit, "frags")),
+            ("Time limit", limit(choice.time_limit, "minutes")),
+            ("Begin game", String::new()),
+        ];
+        pen.title("p_multi");
+        pen.rows(&rows, self.row);
+    }
+
+    fn draw_setup(&self, pen: &mut Pen, ctx: &Context) {
+        pen.title("p_multi");
+        let rows = [
+            ("Your name", String::new()),
+            ("Shirt", String::new()),
+            ("Pants", String::new()),
+            ("Done", String::new()),
+        ];
+        pen.rows(&rows, self.row);
+        pen.field(&self.player.name, 176.0, 40, MAX_NAME, self.row == 0);
+        for (i, row) in [self.player.shirt, self.player.pants]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 56.0 + i as f32 * 16.0;
+            pen.fill([176.0, y, 48.0, 8.0], cloth_color(ctx.library, row));
+        }
+    }
+
+    fn draw_keys(&self, pen: &mut Pen, settings: &Settings) {
+        pen.title("ttl_cstm");
+        let hint = if self.is_binding {
+            "Press a button for this action"
+        } else {
+            "Enter to change, Backspace to clear"
+        };
+        pen.text(hint, 16.0, 32, Font::White);
+        // The list scrolls when it is longer than the screen.
+        let first = (self.row + 1).saturating_sub(LIST_ROWS);
+        let visible = ACTIONS.iter().enumerate().skip(first).take(LIST_ROWS);
+        for (i, (action, _, label, _)) in visible {
+            let y = 48 + 8 * (i - first) as i32;
+            pen.text(label, 24.0, y, Font::Bronze);
+            let buttons: Vec<String> = settings.buttons(*action).map(Button::label).collect();
+            let text = match buttons.as_slice() {
+                [] => "???".into(),
+                buttons => buttons.join(" or "),
+            };
+            pen.text(&text, 160.0, y, Font::White);
+            if i == self.row {
+                pen.cursor(8.0, y);
+            }
+        }
+    }
+}
+
+fn draw_options(pen: &mut Pen, s: &Settings, row: usize) {
+    let switch = |on: bool| if on { "on" } else { "off" }.to_string();
+    let rows = [
+        ("Customize controls", String::new()),
+        ("Mouse speed", format!("{:.1}", s.sensitivity)),
+        ("Invert mouse", switch(s.invert_mouse)),
+        ("Always run", switch(s.always_run)),
+        ("Volume", format!("{:.0}%", s.volume * 100.0)),
+        ("Brightness", format!("{:.0}%", s.brightness * 100.0)),
+        ("Field of view", format!("{:.0}", s.fov)),
+        ("Show speed", switch(s.show_speed)),
+        ("Fullscreen", switch(s.fullscreen)),
+    ];
+    pen.title("p_option");
+    pen.rows(&rows, row);
+}
+
+/// Draws relative to the corner of the original screen.
+struct Pen<'c, 'p> {
+    canvas: &'c mut Canvas<'p>,
+    left: f32,
+    top: f32,
+    time: f64,
+}
+
+impl Pen<'_, '_> {
+    fn picture(&mut self, name: &str, x: f32, y: f32) {
+        self.canvas.picture(name, self.left + x, self.top + y);
+    }
+
+    fn fill(&mut self, [x, y, width, height]: [f32; 4], color: [f32; 4]) {
+        let target = [self.left + x, self.top + y, width, height];
+        self.canvas.fill(target, color);
+    }
+
+    fn text(&mut self, text: &str, x: f32, y: i32, font: Font) {
+        self.canvas
+            .text(text, self.left + x, self.top + y as f32, font);
+    }
+
+    fn title(&mut self, name: &str) {
+        self.picture("qplaque", -24.0, 4.0);
+        self.canvas.picture_centered(name, self.top + 4.0);
+    }
+
+    /// A page whose items are one large picture.
+    fn large(&mut self, title: &str, items: &str, row: usize) {
+        self.picture("qplaque", 16.0, 4.0);
+        self.canvas.picture_centered(title, self.top + 4.0);
+        self.picture(items, 72.0, 32.0);
+        let dot = (self.time * 10.0) as usize % 6 + 1;
+        let y = 32.0 + row as f32 * LARGE_ROW;
+        self.picture(&format!("menudot{dot}"), 54.0, y);
+    }
+
+    /// Labels on the left, values on the right.
+    fn rows(&mut self, rows: &[(&str, String)], selected: usize) {
+        for (i, (label, value)) in rows.iter().enumerate() {
+            let y = 40 + 16 * i as i32;
+            self.text(label, 152.0 - label.len() as f32 * CHAR, y, Font::Bronze);
+            self.text(value, 176.0, y, Font::White);
+        }
+        self.cursor(160.0, 40 + 16 * selected as i32);
+    }
+
+    fn cursor(&mut self, x: f32, y: i32) {
+        const ARROW: u8 = 13;
+        if (self.time * 4.0) as u64 % 4 != 3 {
+            self.canvas.glyph(ARROW, self.left + x, self.top + y as f32);
+        }
+    }
+
+    /// A text field. Shows the end of a text that is too long.
+    fn field(&mut self, text: &str, x: f32, y: i32, chars: usize, is_active: bool) {
+        const CARET: u8 = 11;
+        let width = (chars + 1) as f32 * CHAR + 4.0;
+        self.fill([x - 2.0, y as f32 - 2.0, width, 12.0], [0.0, 0.0, 0.0, 0.6]);
+        let skipped = text.chars().count().saturating_sub(chars);
+        let shown: String = text.chars().skip(skipped).collect();
+        self.text(&shown, x, y, Font::White);
+        if is_active && ((self.time * 4.0) as u64).is_multiple_of(2) {
+            let end = self.left + x + shown.len() as f32 * CHAR;
+            self.canvas.glyph(CARET, end, self.top + y as f32);
+        }
+    }
+
+    fn message(&mut self, text: &str) {
+        let lines = text.lines().count() as f32;
+        let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+        let (width, height) = ((longest + 4) as f32 * CHAR, (lines + 4.0) * CHAR);
+        let x = self.canvas.centered(width) - self.left;
+        let y = ((HEIGHT - height) / 2.0).floor();
+        self.fill([x, y, width, height], [0.0, 0.0, 0.0, 0.8]);
+        let top = self.top + y + 2.0 * CHAR;
+        self.canvas.text_centered(text, top, Font::White);
+    }
+}

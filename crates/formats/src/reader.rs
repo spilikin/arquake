@@ -11,6 +11,10 @@ impl<'a> Reader<'a> {
         Self { data }
     }
 
+    pub fn remaining(&self) -> usize {
+        self.data.len()
+    }
+
     pub fn bytes(&mut self, len: usize) -> Result<&'a [u8]> {
         let (head, rest) = self
             .data

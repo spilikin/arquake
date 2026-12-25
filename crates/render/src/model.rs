@@ -1,22 +1,23 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use formats::mdl::{Corner, Mdl};
+use formats::mdl::{Corner, Mdl, flags};
 use formats::{Bsp, Palette};
 use pmove::Vec3;
 use wgpu::util::DeviceExt;
 
-use crate::Entity;
 use crate::gpu::{Gpu, depth_test, multisample};
 use crate::instance::Instance;
 use crate::map::Pipelines;
 use crate::normals::NORMALS;
 use crate::textures::Image;
+use crate::{Colors, Entity, Frame};
 
 /// Position and normal of a vertex in one pose.
 const POSE_VERTEX_SIZE: u64 = 8;
 /// Map light of this strength shows the skin's own colors.
 const NORMAL_LIGHT: f32 = 200.0;
+const MAX_LIGHT: f32 = 255.0;
 /// The weapon in hand stays visible in the dark.
 const MIN_WEAPON_LIGHT: f32 = 24.0;
 /// Degrees per second of items that turn around.
@@ -84,6 +85,22 @@ pub(crate) fn pipeline(
     })
 }
 
+/// Skins use two rows of the palette for shirt and pants. They get replaced by
+/// the rows that the player has chosen.
+fn recolor(pixel: u8, colors: Colors) -> u8 {
+    const SHIRT_ROW: u8 = 1;
+    const PANTS_ROW: u8 = 6;
+    let row = match pixel >> 4 {
+        SHIRT_ROW => colors.shirt,
+        PANTS_ROW => colors.pants,
+        _ => return pixel,
+    };
+    // The upper half of the palette runs from bright to dark.
+    let shade = pixel & 15;
+    let shade = if row < 8 { shade } else { 15 - shade };
+    (row & 15) << 4 | shade
+}
+
 pub(crate) struct ModelMesh {
     texels: wgpu::Buffer,
     /// All poses, one after the other.
@@ -92,6 +109,10 @@ pub(crate) struct ModelMesh {
     indices: wgpu::Buffer,
     num_indices: u32,
     skins: Vec<wgpu::BindGroup>,
+    /// What it takes to make skins in the colors of a player.
+    skin_size: [u32; 2],
+    skin_pixels: Vec<Vec<u8>>,
+    colored_skins: HashMap<(usize, Colors), wgpu::BindGroup>,
     /// Poses and seconds per pose of each frame.
     frames: Vec<(Range<usize>, f32)>,
     scale: [f32; 3],
@@ -153,6 +174,14 @@ impl ModelMesh {
             ),
             num_indices: indices.len() as u32,
             skins: skins.collect(),
+            skin_size: mdl.skin_size,
+            // Only players have colors of their own.
+            skin_pixels: if name.ends_with("player.mdl") {
+                mdl.skins.clone()
+            } else {
+                Vec::new()
+            },
+            colored_skins: HashMap::new(),
             frames: mdl
                 .frames
                 .iter()
@@ -160,21 +189,32 @@ impl ModelMesh {
                 .collect(),
             scale: mdl.scale.map(|s| s * 255.0),
             origin: mdl.origin,
-            rotates: mdl.rotates,
+            rotates: mdl.flags & flags::ROTATES != 0,
             glows: ["flame", "bolt", "laser"].iter().any(|n| name.contains(n)),
         }
     }
 
-    pub fn instance(
-        &self,
-        entity: &Entity,
-        bsp: &Bsp,
-        light_styles: &[f32],
-        time: f64,
-    ) -> Instance {
+    /// Makes sure that the skin for an entity exists.
+    pub fn prepare(&mut self, gpu: &Gpu, maps: &Pipelines, entity: &Entity, palette: &Palette) {
+        let Some(colors) = entity.colors else {
+            return;
+        };
+        let key = (entity.skin, colors);
+        let Some(pixels) = self.skin_pixels.get(entity.skin) else {
+            return;
+        };
+        if !self.colored_skins.contains_key(&key) {
+            let pixels: Vec<u8> = pixels.iter().map(|&p| recolor(p, colors)).collect();
+            let view = Image::indexed(self.skin_size, &pixels, palette).upload(gpu, true);
+            self.colored_skins
+                .insert(key, maps.texture_group(gpu, [&view, &view]));
+        }
+    }
+
+    pub fn instance(&self, entity: &Entity, bsp: &Bsp, frame: &Frame) -> Instance {
         let mut angles = entity.angles;
         if self.rotates {
-            angles[1] = (time * ROTATION_SPEED % 360.0) as f32;
+            angles[1] = (frame.time * ROTATION_SPEED % 360.0) as f32;
         }
         let light = if self.glows {
             [1.0; 3]
@@ -186,8 +226,15 @@ impl ModelMesh {
             } else {
                 0.0
             };
-            let light = bsp.light_below(p.0, light_styles);
-            light.map(|l| l.max(min) / NORMAL_LIGHT)
+            let light = bsp.light_below(p.0, &frame.light_styles);
+            let moving = |i: usize| -> f32 {
+                let lights = frame.lights.iter().map(|light| {
+                    let distance = (light.position - entity.origin).length();
+                    (light.radius - distance).max(0.0) * light.color[i]
+                });
+                lights.sum()
+            };
+            [0, 1, 2].map(|i| (light[i].max(min) + moving(i)).min(MAX_LIGHT) / NORMAL_LIGHT)
         };
         // Light comes from the front and above, wherever the model looks.
         let (sin, cos) = (-angles[1]).to_radians().sin_cos();
@@ -209,7 +256,12 @@ impl ModelMesh {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass, entity: &Entity, instance: u32, time: f64) {
-        let skin = self.skins.get(entity.skin).unwrap_or(&self.skins[0]);
+        let colored = entity
+            .colors
+            .and_then(|colors| self.colored_skins.get(&(entity.skin, colors)));
+        let skin = colored
+            .or(self.skins.get(entity.skin))
+            .unwrap_or(&self.skins[0]);
         pass.set_bind_group(1, skin, &[]);
         pass.set_vertex_buffer(0, self.texels.slice(..));
         pass.set_vertex_buffer(1, self.pose(entity.previous_frame, time));

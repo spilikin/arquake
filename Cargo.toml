@@ -16,6 +16,7 @@ protocol = { path = "crates/protocol" }
 progs = { path = "crates/progs" }
 render = { path = "crates/render" }
 server = { path = "crates/server" }
+sound = { path = "crates/sound" }
 
 # Unoptimized float code is too slow to play or to run the differential test.
 [profile.dev]
