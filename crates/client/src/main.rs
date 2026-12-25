@@ -5,6 +5,8 @@ mod effects;
 mod entities;
 mod game;
 mod hud;
+#[cfg(target_os = "macos")]
+mod icon;
 mod library;
 mod menu;
 mod messages;
