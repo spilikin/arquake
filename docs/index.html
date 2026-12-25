@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Play arquake</title>
+<meta name="description" content="Join a friend for a game of Quake.">
+<meta property="og:title" content="Play arquake with me">
+<meta property="og:description" content="Open the link to join the game.">
+<meta property="og:image" content="https://spilikin.github.io/arquake/icon.png">
+<link rel="icon" href="icon.png">
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+  padding: 1rem; background: #0b0705; color: #d8c0a4;
+  font: 700 15px/1.5 ui-monospace, Menlo, monospace;
+}
+canvas { image-rendering: pixelated; }
+#world { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }
+
+/* A riveted plate: light from the top left, as in the menus of the game. */
+main {
+  position: relative; width: 100%; max-width: 30rem; padding: 2.25rem 1.75rem 1.75rem;
+  text-align: center; background: linear-gradient(160deg, #4a3322ee, #2b1c12f2 55%, #1c110af5);
+  border: 6px solid; border-color: #8a6443 #2a1a0f #1a0f08 #6e4e33;
+  box-shadow: inset 4px 4px 0 #150c07, inset -4px -4px 0 #5a3f2a, 0 0 0 4px #0b0705, 0 0 90px #ff5a1455;
+}
+main::before {
+  --rivet: radial-gradient(circle at 35% 30%, #c79a6c 0 1.5px, #6b4a30 3px 5px, #120a05 6px 7px, #0000 8px);
+  content: ""; position: absolute; inset: 9px; pointer-events: none;
+  background: var(--rivet) 0 0, var(--rivet) 100% 0, var(--rivet) 0 100%, var(--rivet) 100% 100%;
+  background-size: 18px 18px; background-repeat: no-repeat;
+}
+#logo { width: 112px; height: 112px; filter: drop-shadow(0 4px 0 #0008); }
+h1 { margin: .75rem 0; font-size: 1.6rem; line-height: 1.2; }
+.carved canvas { display: block; margin: 0 auto; max-width: 100%; }
+.carved span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+p { margin: .5rem 0; text-shadow: 0 2px 0 #0009; }
+a { color: #ffa25e; text-shadow: none; }
+.button {
+  position: relative; display: block; margin: 1.5rem 0; padding: 1rem; text-decoration: none;
+  background: linear-gradient(#8c2a10, #56150a); border: 4px solid;
+  border-color: #d8703a #3a0d05 #2a0803 #a84a22; box-shadow: 0 0 0 4px #0b0705, 0 0 24px #ff4a1455;
+}
+.button:hover { background: linear-gradient(#b83a14, #7a200c); box-shadow: 0 0 0 4px #0b0705, 0 0 44px #ff6a1eaa; }
+.button:active { border-color: #2a0803 #a84a22 #d8703a #3a0d05; }
+a:focus-visible { outline: 4px solid #ffd2a0; outline-offset: 6px; }
+.small { margin: 1.25rem 0 0; color: #bda283; font-size: 13px; font-weight: 400; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="world" aria-hidden="true"></canvas>
+<main>
+  <img id="logo" src="icon.png" alt="">
+  <div id="invited" hidden>
+    <h1 class="carved" data-de="Du bist eingeladen">You are invited</h1>
+    <p data-de="Ein Freund wartet in arquake auf dich.">A friend is waiting for you in arquake.</p>
+    <a class="button carved" id="join" data-de="Mitspielen">Join the game</a>
+    <p data-de="Noch nicht installiert?">Not installed yet?</p>
+  </div>
+  <div id="plain">
+    <h1 class="carved">arquake</h1>
+    <p id="about" data-de="Quake mit Freunden, auf dem Mac.">Quake with friends, on the Mac.</p>
+  </div>
+  <p id="damaged" hidden data-de="Diese Einladung ist unvollständig. Bitte den ganzen Link kopieren.">This invitation is incomplete. Please copy the whole link.</p>
+  <p><a href="https://github.com/spilikin/arquake/releases" data-de="arquake herunterladen">Download arquake</a></p>
+  <p class="small" data-de="Für Macs mit Apple Silicon ab macOS 14.2. Du brauchst eigene Quake-Dateien. Nach der Installation hierher zurückkehren und mitspielen.">For Macs with Apple Silicon and macOS 14.2 or later. You need the files of your own copy of Quake. Once installed, come back here to join.</p>
+</main>
+<script>
+"use strict";
+if (navigator.language.startsWith("de")) {
+  document.documentElement.lang = "de";
+  for (const e of document.querySelectorAll("[data-de]")) e.textContent = e.dataset.de;
+}
+
+function show() {
+  const code = location.hash.slice(1);
+  const isInvitation = /^[A-Za-z0-9_-]{64}$/.test(code);
+  document.getElementById("invited").hidden = !isInvitation;
+  document.getElementById("plain").hidden = isInvitation;
+  document.getElementById("about").hidden = code !== "";
+  document.getElementById("damaged").hidden = isInvitation || code === "";
+  if (isInvitation) document.getElementById("join").href = "arquake://join/" + code;
+}
+addEventListener("hashchange", show);
+show();
+
+// Chunky bronze letters: small text without soft edges, enlarged. The real text
+// stays for screen readers.
+function carve(element) {
+  const text = element.textContent.trim();
+  const canvas = document.createElement("canvas");
+  const pen = canvas.getContext("2d", { willReadFrequently: true });
+  const font = "900 19px Copperplate, 'Copperplate Gothic Bold', Georgia, serif";
+  pen.font = font;
+  const width = canvas.width = Math.ceil(pen.measureText(text.toUpperCase()).width) + 4;
+  const height = canvas.height = 22;
+  pen.font = font;
+  pen.fillText(text.toUpperCase(), 1, 17);
+  const image = pen.getImageData(0, 0, width, height);
+  const ink = Array.from({ length: width * height }, (_, i) => image.data[i * 4 + 3] > 110);
+  const at = (x, y) => x >= 0 && y >= 0 && x < width && y < height && ink[y * width + x];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let color = [0, 0, 0, 0];
+      if (at(x, y)) {
+        const edge = !at(x, y - 1) ? 70 : !at(x, y + 1) ? -60 : 0;
+        const light = 215 - y * 5 + edge + (x * 7 + y * 13) % 5 * 7;
+        color = [light, light * 0.62, light * 0.32, 255];
+      } else if (at(x - 1, y - 1)) {
+        color = [12, 6, 3, 255];
+      }
+      image.data.set(color, (y * width + x) * 4);
+    }
+  }
+  pen.putImageData(image, 0, 0);
+  canvas.style.width = width * 2.5 + "px";
+  canvas.setAttribute("aria-hidden", "true");
+  const label = document.createElement("span");
+  label.textContent = text;
+  element.replaceChildren(canvas, label);
+}
+document.querySelectorAll(".carved").forEach(carve);
+
+// The way through a tunnel over lava, drawn pixel by pixel like in 1996. The
+// view only moves forward, so what each pixel hits is worked out once.
+const world = document.getElementById("world");
+const pen = world.getContext("2d", { alpha: false });
+const SIZE = 64, HALF_WIDTH = 1.5, ABOVE = 1.1, BELOW = 0.8, PATH = 0.5, TORCHES = 4;
+const LAVA = 1, WALL = 2, STONE = 3;
+
+let seed = 7;
+const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+function bricks(rows, columns, noise) {
+  const shade = Array.from({ length: rows * (columns + 1) }, () => 0.75 + random() * 0.35);
+  return Float32Array.from({ length: SIZE * SIZE }, (_, i) => {
+    const x = i % SIZE, y = i / SIZE | 0, high = SIZE / rows, wide = SIZE / columns;
+    const row = y / high | 0, shifted = (x + (row % 2) * wide / 2) % SIZE;
+    const inX = shifted % wide, inY = y % high;
+    const grain = 1 - noise / 2 + random() * noise;
+    if (inX < 1 || inY < 1) return 0.3 * grain;
+    const bevel = inX < 2 || inY < 2 ? 1.25 : inX > wide - 2 || inY > high - 2 ? 0.65 : 1;
+    return shade[row * columns + (shifted / wide | 0)] * bevel * grain;
+  });
+}
+const wallTexture = bricks(4, 2, 0.35), stoneTexture = bricks(2, 2, 0.45);
+
+let image, hits;
+function resize() {
+  const scale = Math.max(3, Math.round(Math.max(innerWidth, innerHeight) / 330));
+  const width = world.width = Math.ceil(innerWidth / scale);
+  const height = world.height = Math.ceil(innerHeight / scale);
+  image = pen.createImageData(width, height);
+  hits = { kind: new Uint8Array(width * height), across: new Float32Array(width * height), depth: new Float32Array(width * height), side: new Float32Array(width * height) };
+  const zoom = 1.1 / Math.min(Math.max(width, height * 0.8), height * 1.8) * 2;
+  for (let i = 0; i < width * height; i++) {
+    const dx = (i % width + 0.5 - width / 2) * zoom, dy = ((i / width | 0) + 0.5 - height * 0.45) * zoom;
+    const toWall = HALF_WIDTH / Math.max(Math.abs(dx), 1e-6);
+    const toFloor = (dy > 0 ? BELOW : ABOVE) / Math.max(Math.abs(dy), 1e-6);
+    const depth = Math.min(toWall, toFloor), x = dx * depth;
+    const isFloor = toFloor < toWall;
+    hits.depth[i] = depth;
+    hits.side[i] = isFloor ? Math.abs(x) : HALF_WIDTH;
+    hits.across[i] = isFloor ? x + 8 : dy * depth + 8;
+    hits.kind[i] = !isFloor ? WALL : dy > 0 && Math.abs(x) > PATH ? LAVA : STONE;
+  }
+}
+
+const FLICKER = "mmnmmommommnonmmonqnmmo";
+// Steps between the shades, as if there were only a few colors.
+const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(n => n / 16 - 0.5);
+function draw(time) {
+  const { width, height } = world, data = image.data, way = time * 0.55;
+  const torch = (FLICKER.charCodeAt((time * 10 | 0) % FLICKER.length) - 97) / 12;
+  const { kind, across, depth, side } = hits;
+  for (let i = 0; i < kind.length; i++) {
+    const far = depth[i], z = way + far, a = across[i];
+    let r, g, b;
+    if (kind[i] === LAVA) {
+      const u = a * 40 + Math.sin(z * 5 + time) * 6, v = z * 40 + Math.sin(a * 6 + time * 1.3) * 6;
+      const heat = 0.5 + 0.25 * (Math.sin(u * 0.21) + Math.sin(v * 0.17 + Math.sin(u * 0.09) * 2));
+      const fade = Math.max(0.12, 1 - far / 16);
+      r = (110 + 145 * heat) * fade; g = (18 + 130 * heat * heat) * fade; b = 14 * fade;
+    } else {
+      const texture = kind[i] === WALL ? wallTexture : stoneTexture;
+      const x = (z * SIZE / 1.5 | 0) % SIZE, y = (a * SIZE / 1.2 | 0) % SIZE;
+      const near = (z % TORCHES) / TORCHES - 0.5;
+      const pool = Math.max(0, 1 - Math.abs(near) * 3.2);
+      const high = kind[i] === WALL ? Math.max(0, 1 - Math.abs(a - 7.7) * 0.8) : 0.45;
+      // Pillars between the torches.
+      const pillar = kind[i] === WALL && Math.abs(near) > 0.44 ? 0.55 : 1;
+      const glow = kind[i] === WALL ? Math.max(0, a - 7.7) * 0.55 : 0.12 + 0.12 * side[i];
+      const fade = Math.max(0, 1 - far / 15), light = texture[y * SIZE + x] * pillar * fade;
+      const warm = pool * high * torch * 1.15;
+      r = 190 * light * (0.12 + warm + glow); g = 135 * light * (0.12 + warm * 0.85 + glow * 0.45); b = 95 * light * (0.13 + warm * 0.6 + glow * 0.2);
+    }
+    const step = DITHER[(i % width & 3) + ((i / width | 0) & 3) * 4] * 14;
+    data[i * 4] = Math.round((r + step) / 14) * 14;
+    data[i * 4 + 1] = Math.round((g + step) / 14) * 14;
+    data[i * 4 + 2] = Math.round((b + step) / 14) * 14;
+    data[i * 4 + 3] = 255;
+  }
+  pen.putImageData(image, 0, 0);
+  drawFlames(time, way, width, height);
+}
+
+function drawFlames(time, way, width, height) {
+  const zoom = 1.1 / Math.min(Math.max(width, height * 0.8), height * 1.8) * 2;
+  const first = TORCHES * 1.5 - (way + TORCHES) % TORCHES;
+  for (let far = first + TORCHES * 2; far > 0.6; far -= TORCHES) {
+    const size = 0.16 / (far * zoom);
+    for (const wall of [-1, 1]) {
+      const x = width / 2 + wall * (HALF_WIDTH - 0.08) / (far * zoom), y = height * 0.45 - 0.25 / (far * zoom);
+      pen.fillStyle = "#2a1a10";
+      pen.fillRect(Math.round(x - size * 0.2), Math.round(y), Math.ceil(size * 0.4), Math.ceil(size * 1.6));
+      for (const [color, share] of [["#c43a0a", 1], ["#f08a1e", 0.68], ["#ffe08a", 0.36]]) {
+        pen.fillStyle = color;
+        for (let k = 0; k < 6; k++) {
+          const wide = size * share * (1 - k / 6) * (0.85 + 0.25 * Math.sin(time * 13 + k * 2 + far));
+          const sway = Math.sin(time * 9 + k + wall) * size * 0.05 * k;
+          pen.fillRect(Math.round(x - wide / 2 + sway), Math.round(y - (k + 1) * size * share * 0.33), Math.max(1, Math.round(wide)), Math.ceil(size * share * 0.33));
+        }
+      }
+    }
+  }
+}
+
+const stands = matchMedia("(prefers-reduced-motion: reduce)");
+let last = -1;
+function frame(now) {
+  // 20 frames per second look right for this and spare the battery.
+  if (now - last >= 48) {
+    last = now;
+    draw(now / 1000 + 2);
+  }
+  if (!stands.matches) requestAnimationFrame(frame);
+}
+addEventListener("resize", () => { resize(); if (stands.matches) draw(2); });
+stands.addEventListener("change", () => requestAnimationFrame(frame));
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
