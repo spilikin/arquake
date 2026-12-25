@@ -1,6 +1,8 @@
 # ARQuake: Arcus Quake
 
-A modern port of the Quake engine in Rust. macOS and Apple Silicon first.
+**The 1996 original, rebuilt in Rust. Celebrating 30 years of Quake.**
+
+A modern port of the Quake engine. macOS and Apple Silicon first.
 
 Player movement is the original QuakeWorld physics, air steering and bunny
 hopping included. It is tested to match the original C code bit for bit.
