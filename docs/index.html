@@ -58,26 +58,21 @@ a:focus-visible { outline: 4px solid #ffd2a0; outline-offset: 6px; }
 <main>
   <img id="logo" src="icon.png" alt="">
   <div id="invited" hidden>
-    <h1 class="carved" data-de="Du bist eingeladen">You are invited</h1>
-    <p data-de="Ein Freund wartet in arquake auf dich.">A friend is waiting for you in arquake.</p>
-    <a class="button carved" id="join" data-de="Mitspielen">Join the game</a>
-    <p data-de="Noch nicht installiert?">Not installed yet?</p>
+    <h1 class="carved">You are invited</h1>
+    <p>A friend is waiting for you in arquake.</p>
+    <a class="button carved" id="join">Join the game</a>
+    <p>Not installed yet?</p>
   </div>
   <div id="plain">
     <h1 class="carved">arquake</h1>
-    <p id="about" data-de="Quake mit Freunden, auf dem Mac.">Quake with friends, on the Mac.</p>
+    <p id="about">Arcus Quake: play with friends, on the Mac.</p>
   </div>
-  <p id="damaged" hidden data-de="Diese Einladung ist unvollständig. Bitte den ganzen Link kopieren.">This invitation is incomplete. Please copy the whole link.</p>
-  <p><a href="https://github.com/spilikin/arquake/releases" data-de="arquake herunterladen">Download arquake</a></p>
-  <p class="small" data-de="Für Macs mit Apple Silicon ab macOS 14.2. Du brauchst eigene Quake-Dateien. Nach der Installation hierher zurückkehren und mitspielen.">For Macs with Apple Silicon and macOS 14.2 or later. You need the files of your own copy of Quake. Once installed, come back here to join.</p>
+  <p id="damaged" hidden>This invitation is incomplete. Please copy the whole link.</p>
+  <p><a href="https://github.com/spilikin/arquake/releases">Download arquake</a></p>
+  <p class="small">For Macs with Apple Silicon and macOS 14.2 or later. You need the files of your own copy of Quake. Once installed, come back here to join.</p>
 </main>
 <script>
 "use strict";
-if (navigator.language.startsWith("de")) {
-  document.documentElement.lang = "de";
-  for (const e of document.querySelectorAll("[data-de]")) e.textContent = e.dataset.de;
-}
-
 function show() {
   const code = location.hash.slice(1);
   const isInvitation = /^[A-Za-z0-9_-]{64}$/.test(code);

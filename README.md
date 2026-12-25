@@ -1,6 +1,7 @@
 # arquake
 
 A modern port of the Quake engine to Rust. macOS and Apple Silicon first.
+The name stands for Arcus Quake.
 
 Player movement is the original QuakeWorld physics, air steering and bunny
 hopping included. It is tested to match the original C code bit for bit.
