@@ -5,10 +5,12 @@
 //!
 //! Layouts follow QuakeWorld, Copyright (C) 1996-1997 Id Software, Inc.
 
+mod archive;
 pub mod bsp;
 pub mod entities;
 mod error;
 pub mod mdl;
+pub mod opus;
 mod pak;
 mod palette;
 mod picture;
@@ -17,6 +19,7 @@ mod sound;
 pub mod sprite;
 mod wad;
 
+pub use archive::{in_parallel, write_archive};
 pub use bsp::Bsp;
 pub use error::{Error, Result};
 pub use mdl::Mdl;

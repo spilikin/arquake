@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 pub use mixer::{Listener, Mixer, SoundNumber, Start};
-pub use music::Music;
+pub use music::{Music, decode_music};
 
 #[derive(Debug)]
 pub struct Error(String);

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread;
 
+use formats::opus;
 use symphonia::core::audio::sample::Sample;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::{Error, Result};
@@ -25,7 +26,7 @@ pub struct Music {
 }
 
 impl Music {
-    /// Takes the contents of an MP3 or Ogg Vorbis file. `rate` is the number of
+    /// Takes the contents of an MP3 or Ogg Vorbis file, or music from an archive. `rate` is the number of
     /// samples per second to produce.
     pub fn start(data: Vec<u8>, rate: u32) -> Self {
         let (sender, chunks) = sync_channel(WAITING);
@@ -34,7 +35,7 @@ impl Music {
             let data: Arc<[u8]> = data.into();
             loop {
                 let played = resampler.count;
-                match decode(Arc::clone(&data), &mut resampler) {
+                match decode(&data, |frame, rate| resampler.push(frame, rate)) {
                     // Nothing in it, repeating would not end.
                     Ok(true) if resampler.count == played => break,
                     Ok(true) => {}
@@ -72,9 +73,31 @@ impl Music {
     }
 }
 
-/// Decodes a file once. Returns false if nobody listens any more.
-fn decode(data: Arc<[u8]>, out: &mut Resampler) -> Result<bool> {
-    let source = MediaSourceStream::new(Box::new(Cursor::new(data)), Default::default());
+/// Decodes a whole file. Returns the samples and their rate.
+pub fn decode_music(data: Vec<u8>) -> std::result::Result<(Vec<Frame>, u32), crate::Error> {
+    let mut frames = Vec::new();
+    let mut rate = 0;
+    let push = |frame, its_rate| {
+        frames.push(frame);
+        rate = its_rate;
+        true
+    };
+    decode(&data.into(), push).map_err(|e| crate::Error(e.to_string()))?;
+    Ok((frames, rate))
+}
+
+/// Decodes a file once, until `push` returns false. Returns whether it came to
+/// the end.
+fn decode(data: &Arc<[u8]>, mut push: impl FnMut(Frame, u32) -> bool) -> Result<bool> {
+    if data.starts_with(opus::MAGIC) {
+        let decoded = opus::decode(data, |info, samples| {
+            let mut frames = samples.chunks_exact(info.channels.into());
+            frames.all(|f| push([f[0], f[f.len() - 1]], opus::RATE))
+        });
+        return decoded.map_err(|_| Error::DecodeError("damaged music"));
+    }
+    let source = Box::new(Cursor::new(Arc::clone(data)));
+    let source = MediaSourceStream::new(source, Default::default());
     let mut format = symphonia::default::get_probe().probe(
         &Hint::new(),
         source,
@@ -106,7 +129,7 @@ fn decode(data: Arc<[u8]>, out: &mut Resampler) -> Result<bool> {
         sound.copy_to_slice_interleaved(&mut samples);
         for frame in samples.chunks_exact(channels) {
             let right = frame.get(1).unwrap_or(&frame[0]);
-            if !out.push([frame[0], *right], rate) {
+            if !push([frame[0], *right], rate) {
                 return Ok(false);
             }
         }

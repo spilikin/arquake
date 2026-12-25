@@ -11,6 +11,7 @@ mod macos;
 mod menu;
 mod messages;
 mod options;
+mod pack;
 mod pictures;
 mod predict;
 mod settings;
@@ -67,12 +68,15 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     #[cfg(target_os = "macos")]
     if macos::needs_dialogs()
         && !options.has_basedir()
-        && !options.game_dirs(&basedir).0.is_dir()
+        && !options.game_dirs(&basedir).0.exists()
         && !macos::choose_game(&basedir)?
     {
         return Ok(());
     }
     let (dir, other_dir) = options.game_dirs(&basedir);
+    if let Some(target) = &options.pack {
+        return pack::pack(&dir, target);
+    }
     let library = Rc::new(Library::open(&dir, Some(&other_dir))?);
     let is_measured = options.benchmark || options.screenshot.is_some();
     let audio = Rc::new(if options.silent || options.dedicated || is_measured {

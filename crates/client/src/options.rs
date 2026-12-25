@@ -5,6 +5,9 @@ use protocol::Mode;
 use render::Camera;
 use server::Settings as Rules;
 
+/// The whole game in one file, see [`crate::pack`].
+pub const GAME_FILE: &str = "quake.arq";
+
 pub const USAGE: &str = "\
 usage: arquake [options]
 
@@ -28,9 +31,12 @@ Without --map, --host or --join, the game starts with its menu.
   --minutes N          time that ends a level of a deathmatch
   --port N             port for others to join (default: 27500)
 
-  --basedir DIR        Quake directory with id1 inside (default: gamedata, then
-                       the one next to the settings)
+  --basedir PATH       Quake directory with id1 or quake.arq inside, or a game
+                       file (default: gamedata, then the one next to the
+                       settings)
   --original           use the original maps even if the rerelease is present
+  --pack FILE          write everything that the game needs into one small file
+                       and quit
   --fullscreen         start in fullscreen
   --silent             no sound
 
@@ -58,6 +64,7 @@ pub struct Options {
     pub join: Option<String>,
     pub port: Option<u16>,
     pub benchmark: bool,
+    pub pack: Option<PathBuf>,
     pub fullscreen: bool,
     pub silent: bool,
     pub screenshot: Option<PathBuf>,
@@ -86,6 +93,7 @@ impl Options {
             join: None,
             port: None,
             benchmark: false,
+            pack: None,
             fullscreen: false,
             silent: false,
             screenshot: None,
@@ -115,6 +123,7 @@ impl Options {
                 "--minutes" => options.time_limit = number(&arg, &value()?, 0, 1000)?,
                 "--port" => options.port = Some(number(&arg, &value()?, 1, u16::MAX)?),
                 "--benchmark" => options.benchmark = true,
+                "--pack" => options.pack = Some(value()?.into()),
                 "--original" => options.original = true,
                 "--fullscreen" => options.fullscreen = true,
                 "--silent" => options.silent = true,
@@ -154,11 +163,17 @@ impl Options {
         self.basedir.is_some()
     }
 
-    /// The game directory, then that of the other edition.
+    /// The game directory, then that of the other edition. The first can also
+    /// be a game file.
     pub fn game_dirs(&self, basedir: &Path) -> (PathBuf, PathBuf) {
         let rerelease = basedir.join("rerelease/id1");
         let original = basedir.join("id1");
-        if !self.original && rerelease.is_dir() {
+        let game_file = basedir.join(GAME_FILE);
+        if basedir.is_file() {
+            (basedir.into(), original)
+        } else if !rerelease.is_dir() && !original.is_dir() && game_file.is_file() {
+            (game_file, original)
+        } else if !self.original && rerelease.is_dir() {
             (rerelease, original)
         } else {
             (original, rerelease)

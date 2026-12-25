@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use formats::{Error, GameFiles, Palette};
+use formats::{Error, GameFiles, Palette, write_archive};
 
 fn pak(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut data = b"PACK\0\0\0\0\0\0\0\0".to_vec();
@@ -52,6 +52,26 @@ fn higher_paks_and_loose_files_take_precedence() {
     assert_eq!(files.read("c.txt").unwrap(), b"loose");
     assert_eq!(files.packed_names(), ["a.txt", "b.txt", "c.txt"]);
     assert!(matches!(files.read("d.txt"), Err(Error::NotFound(_))));
+
+    fs::create_dir(dir.0.join("Music")).unwrap();
+    fs::write(dir.0.join("Music/Track02.ogg"), b"music").unwrap();
+    let names = files.names().unwrap();
+    let expected = ["a.txt", "b.txt", "c.txt", "music/track02.ogg"];
+    let others = ["pak0.pak", "pak1.pak"];
+    assert_eq!(names, [&expected[..], &others].concat());
+}
+
+#[test]
+fn an_archive_replaces_the_directory() {
+    let dir = TempDir::new("archive");
+    let path = dir.0.join("game");
+    let files = [("a.txt".to_string(), b"hello".to_vec())];
+    fs::write(&path, write_archive(&files).unwrap()).unwrap();
+    let files = GameFiles::open(&path).unwrap();
+    assert_eq!(files.read("A.txt").unwrap(), b"hello");
+    assert!(files.contains("a.TXT") && !files.contains("b.txt"));
+    assert_eq!(files.names().unwrap(), ["a.txt"]);
+    assert!(matches!(files.read("b.txt"), Err(Error::NotFound(_))));
 }
 
 #[test]

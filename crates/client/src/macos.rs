@@ -14,6 +14,8 @@ use objc2_foundation::{
     NSString,
 };
 
+use crate::options::GAME_FILE;
+
 /// Event class and number of an opened link, and the parameter with its text.
 const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
 const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
@@ -127,13 +129,15 @@ pub fn choose_game(place: &Path) -> Result<bool, Box<dyn Error>> {
         activate
         return POSIX path of (choose folder with prompt (item 1 of argv))
     end run";
-    let mut prompt = "Choose the folder of your Quake copy. It contains the folder id1.";
+    let mut prompt =
+        "Choose the folder of your Quake copy. It contains the folder id1 or the file quake.arq.";
     loop {
         let Some(answer) = run_script(SCRIPT, &[prompt])? else {
             return Ok(false);
         };
         let Some(folder) = game_folder(Path::new(&answer)) else {
-            prompt = "There is no Quake in that folder. Choose the one that contains id1.";
+            prompt =
+                "There is no Quake in that folder. Choose the one that contains id1 or quake.arq.";
             continue;
         };
         if let Some(parent) = place.parent() {
@@ -153,7 +157,7 @@ fn game_folder(chosen: &Path) -> Option<PathBuf> {
     let mut candidates = chosen.ancestors().take(3);
     let found = candidates.find(|dir| {
         let has_pak = |id1: &str| dir.join(id1).join("pak0.pak").is_file();
-        has_pak("rerelease/id1") || has_pak("id1")
+        has_pak("rerelease/id1") || has_pak("id1") || dir.join(GAME_FILE).is_file()
     })?;
     let is_rerelease = found.file_name().is_some_and(|name| name == "rerelease");
     let folder = if is_rerelease { found.parent()? } else { found };
@@ -195,6 +199,8 @@ mod tests {
             assert_eq!(game_folder(&root.join(chosen)), game, "{chosen}");
         }
         assert_eq!(game_folder(&root.join("other")), None);
+        std::fs::write(root.join("other").join(GAME_FILE), "").unwrap();
+        assert_eq!(game_folder(&root.join("other")), Some(root.join("other")));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

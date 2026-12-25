@@ -82,6 +82,21 @@ cargo run --release -- --help
 All keys except F11 and Esc can be changed in the menu. Settings and saved
 games are kept in `~/Library/Application Support/arquake`.
 
+## One small file
+
+```sh
+arquake --pack quake.arq
+```
+
+This writes everything that the game needs into one file: about 70 MB instead of
+300 MB for the rerelease with its music. Add `--original` for the original
+edition. Maps, models and pictures stay exactly the same. Music and the sounds of
+the rerelease are compressed with Opus.
+
+To play it, use `--basedir quake.arq`. Or put it into a folder of its own, keep
+the name `quake.arq`, and choose that folder when the app asks for your Quake
+copy. The file contains copyrighted game data, so keep it to yourself.
+
 ## Play together
 
 One player hosts, in the menu under Multiplayer or with `--host`, and presses I

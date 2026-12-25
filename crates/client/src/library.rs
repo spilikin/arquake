@@ -179,7 +179,7 @@ impl Library {
         let editions = [Some(&self.files), self.other_files.as_ref()];
         editions.into_iter().flatten().find_map(|files| {
             let find = |number: u8| {
-                let names = ["ogg", "mp3"].map(|e| format!("music/track{number:02}.{e}"));
+                let names = ["ogg", "mp3", "opus"].map(|e| format!("music/track{number:02}.{e}"));
                 names.into_iter().find(|name| files.contains(name))
             };
             // Some collections only count the music.

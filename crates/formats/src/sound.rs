@@ -1,5 +1,5 @@
 use crate::reader::Reader;
-use crate::{Error, Result};
+use crate::{Error, Result, opus};
 
 /// A sound with one channel.
 #[derive(Clone, Debug, PartialEq)]
@@ -13,8 +13,12 @@ pub struct Sound {
 }
 
 impl Sound {
-    /// Reads a WAV file with 8 or 16 bits per sample.
+    /// Reads a WAV file with 8 or 16 bits per sample, or a sound from an
+    /// archive.
     pub fn parse(data: &[u8]) -> Result<Self> {
+        if data.starts_with(opus::MAGIC) {
+            return Self::decompress(data);
+        }
         let mut r = Reader::new(data);
         let riff = r.array::<4>()?;
         r.bytes(4)?;
@@ -77,6 +81,25 @@ impl Sound {
             rate,
             loop_start: loop_start.filter(|&start| start < samples.len()),
             samples,
+        })
+    }
+
+    fn decompress(data: &[u8]) -> Result<Self> {
+        let mut samples = Vec::new();
+        let mut loop_start = None;
+        opus::decode(data, |info, part| {
+            loop_start = info.loop_start.map(|start| start as usize);
+            let frames = part.chunks_exact(info.channels.into());
+            samples.extend(frames.map(|f| f.iter().sum::<f32>() / f.len() as f32));
+            true
+        })?;
+        if samples.is_empty() {
+            return Err(Error::invalid("compressed sound without sound"));
+        }
+        Ok(Self {
+            rate: opus::RATE,
+            samples,
+            loop_start,
         })
     }
 }
