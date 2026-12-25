@@ -1,8 +1,9 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use pmove::Vec3;
 use protocol::{Ambient, SoundStart};
-use sound::{Listener, Mixer, Output, Start};
+use sound::{Listener, Mixer, Music, Output, Start};
 
 use crate::library::Library;
 
@@ -47,12 +48,18 @@ const MIN_AMBIENCE: f32 = 8.0 / 255.0;
 pub struct Audio {
     library: Rc<Library>,
     output: Option<Output>,
+    /// The music that is playing, 0 for none.
+    track: Cell<u8>,
 }
 
 impl Audio {
     pub fn open(library: Rc<Library>) -> Self {
         let output = Output::open().map_err(|e| eprintln!("{e}")).ok();
-        let audio = Self { library, output };
+        let audio = Self {
+            library,
+            output,
+            track: Cell::new(0),
+        };
         audio.load(&[], &[]);
         audio
     }
@@ -61,6 +68,7 @@ impl Audio {
         Self {
             library,
             output: None,
+            track: Cell::new(0),
         }
     }
 
@@ -153,11 +161,30 @@ impl Audio {
         });
     }
 
-    pub fn set_volume(&self, volume: f32) {
-        self.change(move |mixer| mixer.set_volume(volume));
+    pub fn set_volume(&self, sounds: f32, music: f32) {
+        self.change(move |mixer| {
+            mixer.set_volume(sounds);
+            mixer.set_music_volume(music);
+        });
+    }
+
+    /// Plays a track in a loop. If it is playing already, it goes on.
+    pub fn play_music(&self, track: u8) {
+        let Some(output) = &self.output else {
+            return;
+        };
+        if self.track.replace(track) != track {
+            let data = self.library.music(track);
+            let music = data.map(|data| Music::start(data, output.rate));
+            self.change(move |mixer| mixer.set_music(music));
+        }
     }
 
     pub fn stop_all(&self) {
-        self.change(Mixer::stop_all);
+        self.track.set(0);
+        self.change(|mixer| {
+            mixer.stop_all();
+            mixer.set_music(None);
+        });
     }
 }

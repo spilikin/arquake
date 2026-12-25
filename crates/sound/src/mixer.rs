@@ -3,6 +3,8 @@ use std::sync::Arc;
 use formats::Sound;
 use pmove::Vec3;
 
+use crate::music::Music;
+
 /// Distance at which a normal sound fades out.
 const RANGE: f32 = 1000.0;
 /// More than this many at once are a blur anyway.
@@ -87,6 +89,8 @@ pub struct Mixer {
     ambiences: Vec<Ambience>,
     listener: Listener,
     volume: f32,
+    music: Option<Music>,
+    music_volume: f32,
 }
 
 impl Mixer {
@@ -99,10 +103,12 @@ impl Mixer {
             ambiences: Vec::new(),
             listener: Listener::default(),
             volume: 1.0,
+            music: None,
+            music_volume: 1.0,
         }
     }
 
-    /// Stops everything and replaces all sounds.
+    /// Stops everything but the music and replaces all sounds.
     pub fn load(&mut self, sounds: Vec<Option<Arc<Sound>>>) {
         self.stop_all();
         self.sounds = sounds;
@@ -121,6 +127,15 @@ impl Mixer {
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
+    }
+
+    /// Replaces the music that is playing.
+    pub fn set_music(&mut self, music: Option<Music>) {
+        self.music = music;
+    }
+
+    pub fn set_music_volume(&mut self, volume: f32) {
+        self.music_volume = volume.clamp(0.0, 1.0);
     }
 
     pub fn set_listener(&mut self, listener: Listener) {
@@ -202,8 +217,14 @@ impl Mixer {
         for block in out.chunks_mut(BLOCK * 2) {
             block.fill(0.0);
             self.mix_block(block);
+            for sample in &mut *block {
+                *sample *= self.volume * HEADROOM;
+            }
+            if let Some(music) = &mut self.music {
+                music.add(block, self.music_volume * HEADROOM);
+            }
             for sample in block {
-                *sample = soften(*sample * self.volume * HEADROOM);
+                *sample = soften(*sample);
             }
         }
     }

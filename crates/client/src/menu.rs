@@ -128,7 +128,7 @@ impl Menu {
             Page::Join | Page::Quit | Page::Help => 1,
             Page::Host => 6,
             Page::Setup => 4,
-            Page::Options => 9,
+            Page::Options => 10,
             Page::Keys => ACTIONS.len(),
         }
     }
@@ -327,10 +327,11 @@ impl Menu {
                     2 => s.invert_mouse = !s.invert_mouse,
                     3 => s.always_run = !s.always_run,
                     4 => slide(&mut s.volume, 0.1, 0.0, 1.0),
-                    5 => slide(&mut s.brightness, 0.1, 0.0, 1.0),
-                    6 => slide(&mut s.fov, 5.0, 60.0, 130.0),
-                    7 => s.show_speed = !s.show_speed,
-                    8 => s.fullscreen = !s.fullscreen,
+                    5 => slide(&mut s.music, 0.1, 0.0, 1.0),
+                    6 => slide(&mut s.brightness, 0.1, 0.0, 1.0),
+                    7 => slide(&mut s.fov, 5.0, 60.0, 130.0),
+                    8 => s.show_speed = !s.show_speed,
+                    9 => s.fullscreen = !s.fullscreen,
                     _ => return,
                 }
             }
@@ -463,7 +464,8 @@ fn draw_options(pen: &mut Pen, s: &Settings, row: usize) {
         ("Mouse speed", format!("{:.1}", s.sensitivity)),
         ("Invert mouse", switch(s.invert_mouse)),
         ("Always run", switch(s.always_run)),
-        ("Volume", format!("{:.0}%", s.volume * 100.0)),
+        ("Sound volume", format!("{:.0}%", s.volume * 100.0)),
+        ("Music volume", format!("{:.0}%", s.music * 100.0)),
         ("Brightness", format!("{:.0}%", s.brightness * 100.0)),
         ("Field of view", format!("{:.0}", s.fov)),
         ("Show speed", switch(s.show_speed)),

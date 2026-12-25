@@ -4,6 +4,7 @@
 //! Inc.
 
 mod mixer;
+mod music;
 
 use std::fmt;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -11,6 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 pub use mixer::{Listener, Mixer, SoundNumber, Start};
+pub use music::Music;
 
 #[derive(Debug)]
 pub struct Error(String);
@@ -34,6 +36,8 @@ type Change = Box<dyn FnOnce(&mut Mixer) + Send>;
 /// The sound output of the computer. Sound stops when this is dropped.
 pub struct Output {
     changes: Sender<Change>,
+    /// Samples per second.
+    pub rate: u32,
     _stream: cpal::Stream,
 }
 
@@ -47,8 +51,9 @@ impl Output {
             .map_err(Error::from_device)?
             .config();
         let (sender, receiver) = channel::<Change>();
+        let rate = config.sample_rate;
         let mut player = Player {
-            mixer: Mixer::new(config.sample_rate),
+            mixer: Mixer::new(rate),
             changes: receiver,
             channels: config.channels as usize,
             stereo: Vec::new(),
@@ -64,6 +69,7 @@ impl Output {
         stream.play().map_err(Error::from_device)?;
         Ok(Self {
             changes: sender,
+            rate,
             _stream: stream,
         })
     }

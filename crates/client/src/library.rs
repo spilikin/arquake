@@ -172,6 +172,23 @@ impl Library {
         sound.clone()
     }
 
+    /// A piece of music by its number on the original CD, where the first track
+    /// held the game itself.
+    pub fn music(&self, track: u8) -> Option<Vec<u8>> {
+        let editions = [Some(&self.files), self.other_files.as_ref()];
+        editions.into_iter().flatten().find_map(|files| {
+            let find = |number: u8| {
+                let names = ["ogg", "mp3"].map(|e| format!("music/track{number:02}.{e}"));
+                names.into_iter().find(|name| files.contains(name))
+            };
+            // Some collections only count the music.
+            let is_shifted = find(1).is_some();
+            let name = find(track.checked_sub(u8::from(is_shifted))?)?;
+            let data = files.read(&name).map_err(|e| eprintln!("{name}: {e}"));
+            data.ok()
+        })
+    }
+
     fn load_model(&self, name: &str) -> Loaded {
         if name.is_empty() {
             return Loaded::None;
@@ -245,5 +262,29 @@ impl LevelSource for Source {
 
     fn texts(&self) -> Rc<Texts> {
         Rc::clone(&self.library.texts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn both_ways_to_count_music_name_the_same_track() {
+        let data = std::env::var_os("ARQUAKE_DATA").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata"),
+            Into::into,
+        );
+        let start = |edition: &str| {
+            let library = Library::open(&data.join(edition), None).unwrap();
+            assert!(library.music(0).is_none() && library.music(1).is_none());
+            library.music(2)
+        };
+        let expected = |name: &str| std::fs::read(data.join(name)).ok();
+        assert!(start("id1") == expected("id1/music/track01.mp3"));
+        if data.join("rerelease/id1").is_dir() {
+            assert!(start("rerelease/id1") == expected("rerelease/id1/music/track02.ogg"));
+        }
     }
 }

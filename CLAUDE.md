@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 arquake is a modern port of the Quake engine to Rust. It is optimized for Apple Silicon and targets macOS first. Player movement must reproduce the original QuakeWorld physics, including air steering.
 
-**Status:** single player, coop and deathmatch run on the original QuakeC code, with sound, effects, menus, saved games and play over the local network. There is no internet transport and no music yet.
+**Status:** single player, coop and deathmatch run on the original QuakeC code, with sound, effects, menus, saved games and play over the local network. There is no internet transport yet.
 
 ## Commands
 
@@ -31,7 +31,7 @@ cargo fmt
 - `crates/progs`: loads and interprets QuakeC programs. Knows nothing about the game. `Vm::run` returns `Step::Engine(function)` when the program calls the engine; the caller does the work and runs on, so engine functions can call QuakeC again.
 - `crates/protocol`: everything between server and clients. `Link` and `Listener` are the transport, `Channel` adds reliable messages, `Connection` is the client's end, `History` compresses snapshots against the last confirmed one. Types get their format from the `wire_struct!` and `wire_enum!` macros. Raise `VERSION` when a format changes.
 - `crates/server`: entities, physics, monster movement, the engine functions of QuakeC and the players. `Server` is one level: `queue` hands in a player command, `tick` advances the world. `Host` runs levels for everybody who is connected. `SavedGame` holds the whole state of a level. `tests/maps.rs` runs every map with every available program, `tests/play.rs` plays (doors, lifts, combat, exits), `tests/host.rs` plays through good and bad connections.
-- `crates/sound`: `Mixer` computes what is heard and knows no hardware, `Output` plays it in the thread of the sound system.
+- `crates/sound`: `Mixer` computes what is heard and knows no hardware, `Output` plays it in the thread of the sound system. `Music` decodes MP3 and Ogg Vorbis in a thread of its own.
 - `crates/render`: wgpu renderer. Works in a window or offscreen. Each map is one vertex buffer. The indices of its moving parts are fixed, those of the world are rebuilt when the camera enters another BSP leaf. Everything drawn has an entry in one instance buffer; entry 0 is the world. Status bar, menus and text are `Quad`s from one picture atlas.
 - `crates/client`: the `arquake` binary. `app.rs` is the window, `client.rs` everything else: it owns menu, settings and the current `Game`. `game.rs` turns snapshots and input into a scene, `predict.rs` moves the player ahead of the server, `entities.rs` smooths the others, `library.rs` loads files. All of it runs without a window, see the tests in `client.rs`.
 
@@ -60,6 +60,8 @@ Face light sizes in a BSP depend on how the map compiler rounded. The original m
 ## Game data (`gamedata/`)
 
 Ignored by git and never to be committed. Expected layout: `gamedata/id1/` for the original and `gamedata/rerelease/id1/` for the 2021 rerelease, which is used if present. `ARQUAKE_DATA` points tests to another directory. The rerelease has no high-resolution wall textures: shared textures are identical to the original. It adds colored light, reworked geometry, fog and transparent liquids.
+
+Music lies in `music/` next to the pak files. The world entity of a map names its track in `sounds`, counted as on the CD, where track 1 was data. Collections that have a `track01` leave the data track out, so all their numbers are one lower.
 
 ## Reference source (`Quake/`)
 

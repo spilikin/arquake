@@ -62,7 +62,7 @@ impl Client {
         port: Option<u16>,
     ) -> Self {
         let settings = storage.load_settings();
-        audio.set_volume(settings.volume);
+        audio.set_volume(settings.volume, settings.music);
         Self {
             menu: Some(Menu::new(&settings)),
             library,
@@ -245,7 +245,8 @@ impl Client {
         for sound in menu.sounds.drain(..) {
             self.audio.play(sound);
         }
-        self.audio.set_volume(self.settings.volume);
+        self.audio
+            .set_volume(self.settings.volume, self.settings.music);
         if self.slots.is_empty() {
             self.describe_slots();
         }

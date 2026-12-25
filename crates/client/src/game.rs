@@ -304,6 +304,10 @@ impl Game {
     fn enter(&mut self, level: Level) -> Result<(), Box<dyn Error>> {
         let loaded = self.library.load_map(&level.map, Some(level.checksum))?;
         self.audio.load(&level.sounds, &level.ambients);
+        // Map makers name the track by its number.
+        let world = loaded.bsp.entities.first();
+        let track = world.and_then(|world| world.get("sounds")?.trim().parse().ok());
+        self.audio.play_music(track.unwrap_or(0));
         self.messages = Messages::default();
         self.angles = Vec3::ZERO;
         self.connection.ready(level.number);
@@ -324,8 +328,7 @@ impl Game {
             }
             Event::Center(text) => self.messages.center(text, self.clock),
             Event::Turn(angles) => self.angles = Vec3::new(angles[0], angles[1], 0.0),
-            // The files of the game contain no music.
-            Event::Track(_) => {}
+            Event::Track(track) => self.audio.play_music(track),
             event => {
                 if let Some(play) = &mut self.play {
                     play.handle(event, &self.library, &self.audio, &mut self.changes);

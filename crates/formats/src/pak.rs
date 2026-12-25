@@ -112,6 +112,11 @@ impl GameFiles {
             .unwrap_or(Err(Error::NotFound(name)))
     }
 
+    pub fn contains(&self, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        self.dir.join(&name).is_file() || self.paks.iter().any(|p| p.entries.contains_key(&name))
+    }
+
     /// Sorted names of all packed files.
     pub fn packed_names(&self) -> Vec<&str> {
         let mut names: Vec<_> = self

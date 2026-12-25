@@ -10,3 +10,4 @@ publish.workspace = true
 cpal = "0.18"
 formats.workspace = true
 pmove.workspace = true
+symphonia = { version = "0.6", default-features = false, features = ["mp3", "ogg", "vorbis"] }

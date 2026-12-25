@@ -156,6 +156,8 @@ pub struct Settings {
     pub always_run: bool,
     /// From 0 to 1.
     pub volume: f32,
+    /// Volume of the music, from 0 to 1.
+    pub music: f32,
     /// From 0 to 1.
     pub brightness: f32,
     pub fov: f32,
@@ -176,6 +178,7 @@ impl Default for Settings {
             invert_mouse: false,
             always_run: true,
             volume: 0.7,
+            music: 0.5,
             brightness: 0.3,
             fov: 90.0,
             show_speed: false,
@@ -222,6 +225,7 @@ impl Settings {
             format!("invert_mouse {}", self.invert_mouse),
             format!("always_run {}", self.always_run),
             format!("volume {}", self.volume),
+            format!("music {}", self.music),
             format!("brightness {}", self.brightness),
             format!("fov {}", self.fov),
             format!("show_speed {}", self.show_speed),
@@ -255,6 +259,7 @@ impl Settings {
                 "invert_mouse" => set(&mut settings.invert_mouse, value),
                 "always_run" => set(&mut settings.always_run, value),
                 "volume" => set(&mut settings.volume, value),
+                "music" => set(&mut settings.music, value),
                 "brightness" => set(&mut settings.brightness, value),
                 "fov" => set(&mut settings.fov, value),
                 "show_speed" => set(&mut settings.show_speed, value),
@@ -282,6 +287,7 @@ impl Settings {
         };
         settings.sensitivity = limit(settings.sensitivity, 0.1, 30.0, 3.0);
         settings.volume = limit(settings.volume, 0.0, 1.0, 0.7);
+        settings.music = limit(settings.music, 0.0, 1.0, 0.5);
         settings.brightness = limit(settings.brightness, 0.0, 1.0, 0.3);
         settings.fov = limit(settings.fov, 60.0, 130.0, 90.0);
         settings

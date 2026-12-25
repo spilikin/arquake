@@ -7,8 +7,7 @@ hopping included. It is tested to match the original C code bit for bit.
 
 **Status:** single player, cooperative play and deathmatch work, driven by the
 original QuakeC game code, with sound, effects, menus and saved games. Players
-can join over the local network. Playing over the internet and music are not
-there yet.
+can join over the local network. Playing over the internet is not there yet.
 
 ## Run
 
@@ -19,6 +18,9 @@ here:
 gamedata/id1/              original
 gamedata/rerelease/id1/    2021 rerelease, used if present
 ```
+
+Music is played if a `music` directory lies next to the pak files, with
+`track02.ogg` or `track02.mp3` and so on.
 
 Then:
 
