@@ -1,14 +1,18 @@
-use std::collections::HashMap;
-
 use crate::{Error, Result};
 
-/// Key/value pairs of one map entity.
+/// Key/value pairs of one map entity, in file order.
 #[derive(Clone, Debug, Default)]
-pub struct Entity(HashMap<String, String>);
+pub struct Entity(Vec<(String, String)>);
 
 impl Entity {
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.0.get(key).map(String::as_str)
+        // A repeated key replaces the earlier one.
+        let pair = self.0.iter().rev().find(|(k, _)| k == key);
+        pair.map(|(_, value)| value.as_str())
+    }
+
+    pub fn pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
 
     pub fn class(&self) -> &str {
@@ -49,7 +53,7 @@ pub fn parse(text: &str) -> Result<Vec<Entity>> {
                         return Err(Error::invalid("entity key without a value"));
                     };
                     // Some maps have keys with trailing spaces.
-                    entity.0.insert(key.trim_end().into(), value.into());
+                    entity.0.push((key.trim_end().into(), value.into()));
                 }
                 _ => return Err(Error::invalid("unterminated entity")),
             }

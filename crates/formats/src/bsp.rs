@@ -31,6 +31,16 @@ pub struct Bsp {
     clip_nodes: Vec<ClipNode>,
 }
 
+/// Collision trees for things of different sizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HullSize {
+    Point,
+    /// 32 units wide and 56 high.
+    Player,
+    /// 64 units wide and 88 high, for big monsters.
+    Large,
+}
+
 pub struct Texture {
     pub name: String,
     pub width: u32,
@@ -70,6 +80,8 @@ pub struct Node {
     pub plane: u32,
     /// Negative values are leafs: `!child`.
     pub children: [i32; 2],
+    /// Faces that lie on the plane.
+    faces: std::ops::Range<usize>,
 }
 
 pub struct Leaf {
@@ -82,7 +94,7 @@ pub struct Model {
     pub mins: [f32; 3],
     pub maxs: [f32; 3],
     pub origin: [f32; 3],
-    head_nodes: [i32; 2],
+    head_nodes: [i32; 3],
     vis_leafs: usize,
     pub faces: std::ops::Range<usize>,
 }
@@ -285,7 +297,12 @@ impl Bsp {
             get(&planes, plane, "plane")?;
             let children = [layout.child(r)?, layout.child(r)?];
             layout.bounds(r)?;
-            Ok(Node { plane, children })
+            let (first, count) = (layout.index(r)?, layout.index(r)?);
+            Ok(Node {
+                plane,
+                children,
+                faces: range(first, count, faces.len(), "face")?,
+            })
         })?;
         let clip_nodes = records(clip_nodes, layout.size(8, 12), "clip node", |r| {
             let plane = r.u32()?;
@@ -348,10 +365,10 @@ impl Bsp {
 
         let models = records(models, 64, "model", |r| {
             let (mins, maxs, origin) = (r.vec3()?, r.vec3()?, r.vec3()?);
-            let head_nodes = [r.i32()?, r.i32()?];
-            r.bytes(8)?;
+            let head_nodes = [r.i32()?, r.i32()?, r.i32()?];
+            r.bytes(4)?;
             let vis_leafs = r.u32()? as usize;
-            let trees = [point_nodes.len(), clip_nodes.len()];
+            let trees = [point_nodes.len(), clip_nodes.len(), clip_nodes.len()];
             for (head, len) in head_nodes.into_iter().zip(trees) {
                 if head >= 0 && head as usize >= len {
                     return Err(Error::invalid("model tree index out of range"));
@@ -391,16 +408,76 @@ impl Bsp {
 
     /// Collision hulls of a model, for `pmove`.
     pub fn hulls(&self, model: usize) -> BspHulls<'_> {
-        let [point, player] = self.models[model].head_nodes;
-        let hull = |nodes, first_node| Hull {
-            nodes,
-            planes: &self.planes,
-            first_node,
-        };
         BspHulls {
-            point: hull(&self.point_nodes, point),
-            player: hull(&self.clip_nodes, player),
+            point: self.hull(model, HullSize::Point),
+            player: self.hull(model, HullSize::Player),
         }
+    }
+
+    pub fn hull(&self, model: usize, size: HullSize) -> Hull<'_> {
+        Hull {
+            nodes: match size {
+                HullSize::Point => &self.point_nodes,
+                HullSize::Player | HullSize::Large => &self.clip_nodes,
+            },
+            planes: &self.planes,
+            first_node: self.models[model].head_nodes[size as usize],
+        }
+    }
+
+    /// Light that falls on the floor below a point, for things that stand
+    /// there. Same units as [`Bsp::lighting`].
+    pub fn light_below(&self, p: [f32; 3], styles: &[f32]) -> [f32; 3] {
+        const DEPTH: f32 = 2048.0;
+        if self.lighting.is_empty() {
+            return [128.0; 3];
+        }
+        let end = Vec3::new(p[0], p[1], p[2] - DEPTH);
+        let node = self.models[0].head_nodes[0];
+        self.light_on_line(node, Vec3(p), end, styles)
+            .unwrap_or_default()
+    }
+
+    fn light_on_line(&self, node: i32, start: Vec3, end: Vec3, styles: &[f32]) -> Option<[f32; 3]> {
+        if node < 0 {
+            return None;
+        }
+        let node = &self.nodes[node as usize];
+        let plane = &self.planes[node.plane as usize];
+        let front = plane.normal.dot(start) - plane.dist;
+        let back = plane.normal.dot(end) - plane.dist;
+        let side = (front < 0.0) as usize;
+        if (back < 0.0) as usize == side {
+            return self.light_on_line(node.children[side], start, end, styles);
+        }
+        let hit = start + (end - start) * (front / (front - back));
+        self.light_on_line(node.children[side], start, hit, styles)
+            .or_else(|| {
+                let faces = &self.faces[node.faces.clone()];
+                faces.iter().find_map(|face| self.sample(face, hit, styles))
+            })
+            .or_else(|| self.light_on_line(node.children[side ^ 1], hit, end, styles))
+    }
+
+    fn sample(&self, face: &Face, p: Vec3, styles: &[f32]) -> Option<[f32; 3]> {
+        let light = face.light.as_ref()?;
+        let [column, row] = [0, 1].map(|i| {
+            let [x, y, z, w] = face.tex_vecs[i];
+            let texel = Vec3::new(x, y, z).dot(p) + w - light.origin[i] as f32;
+            (texel >= 0.0 && texel <= (light.size[i] - 1) as f32 * 16.0)
+                .then_some((texel / 16.0) as usize)
+        });
+        let index = light.offset + row? * light.size[0] as usize + column?;
+        let layer_size = (light.size[0] * light.size[1]) as usize;
+        let mut sum = [0.0; 3];
+        for (layer, &style) in light.styles[..light.layers()].iter().enumerate() {
+            let strength = styles.get(style as usize).copied().unwrap_or(1.0);
+            let sample = self.lighting[index + layer * layer_size];
+            for (sum, value) in sum.iter_mut().zip(sample) {
+                *sum += f32::from(value) * strength;
+            }
+        }
+        Some(sum)
     }
 
     pub fn leaf_at(&self, p: [f32; 3]) -> usize {

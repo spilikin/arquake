@@ -71,28 +71,39 @@ const BOX_NODES: [ClipNode; 6] = {
     nodes
 };
 
-fn box_planes(mins: Vec3, maxs: Vec3) -> [Plane; 6] {
-    std::array::from_fn(|i| {
-        let axis = i >> 1;
-        let mut normal = Vec3::ZERO;
-        normal[axis] = 1.0;
-        Plane {
-            normal,
-            dist: if i & 1 == 0 { maxs[axis] } else { mins[axis] },
-            axis: Some(axis as u8),
+/// A box in the form of a clipping tree.
+pub struct BoxHull([Plane; 6]);
+
+impl BoxHull {
+    pub fn new(mins: Vec3, maxs: Vec3) -> Self {
+        Self(std::array::from_fn(|i| {
+            let axis = i >> 1;
+            let mut normal = Vec3::ZERO;
+            normal[axis] = 1.0;
+            Plane {
+                normal,
+                dist: if i & 1 == 0 { maxs[axis] } else { mins[axis] },
+                axis: Some(axis as u8),
+            }
+        }))
+    }
+
+    pub fn hull(&self) -> Hull<'_> {
+        Hull {
+            nodes: &BOX_NODES,
+            planes: &self.0,
+            first_node: 0,
         }
-    })
+    }
 }
 
 impl Shape<'_> {
     fn with_player_hull<R>(&self, f: impl FnOnce(&Hull) -> R) -> R {
         match self {
             Shape::Bsp(hulls) => f(&hulls.player),
-            Shape::Box { mins, maxs } => f(&Hull {
-                nodes: &BOX_NODES,
-                planes: &box_planes(*mins - PLAYER_MAXS, *maxs - PLAYER_MINS),
-                first_node: 0,
-            }),
+            Shape::Box { mins, maxs } => {
+                f(&BoxHull::new(*mins - PLAYER_MAXS, *maxs - PLAYER_MINS).hull())
+            }
         }
     }
 }
@@ -124,24 +135,15 @@ impl<'a> Scene<'a> {
         let mut total = PlayerTrace {
             trace: Trace {
                 all_solid: false,
-                start_solid: false,
-                fraction: 1.0,
-                end,
-                normal: Vec3::ZERO,
+                ..Trace::unobstructed(end)
             },
             contact: None,
         };
 
         for (contact, ent) in self.solids() {
-            let mut trace = Trace {
-                all_solid: true,
-                start_solid: false,
-                fraction: 1.0,
-                end,
-                normal: Vec3::ZERO,
-            };
+            let mut trace = Trace::unobstructed(end);
             ent.shape.with_player_hull(|hull| {
-                hull.trace(start - ent.origin, end - ent.origin, &mut trace)
+                hull.trace_into(start - ent.origin, end - ent.origin, &mut trace)
             });
 
             if trace.all_solid {

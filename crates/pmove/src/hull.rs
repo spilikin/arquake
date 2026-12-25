@@ -58,16 +58,36 @@ pub struct Hull<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Trace {
+pub struct Trace {
+    /// The whole line lies in solid.
     pub all_solid: bool,
     pub start_solid: bool,
+    /// The line passes through air.
+    pub in_open: bool,
+    /// The line passes through a liquid or the sky.
+    pub in_water: bool,
     pub fraction: f32,
     pub end: Vec3,
     pub normal: Vec3,
 }
 
+impl Trace {
+    /// State before anything has been tested.
+    pub(crate) fn unobstructed(end: Vec3) -> Self {
+        Self {
+            all_solid: true,
+            start_solid: false,
+            in_open: false,
+            in_water: false,
+            fraction: 1.0,
+            end,
+            normal: Vec3::ZERO,
+        }
+    }
+}
+
 impl Hull<'_> {
-    pub(crate) fn contents(&self, p: Vec3) -> Contents {
+    pub fn contents(&self, p: Vec3) -> Contents {
         self.contents_from(self.first_node, p)
     }
 
@@ -80,7 +100,13 @@ impl Hull<'_> {
         Contents(num)
     }
 
-    pub(crate) fn trace(&self, start: Vec3, end: Vec3, trace: &mut Trace) {
+    pub fn trace(&self, start: Vec3, end: Vec3) -> Trace {
+        let mut trace = Trace::unobstructed(end);
+        self.trace_into(start, end, &mut trace);
+        trace
+    }
+
+    pub(crate) fn trace_into(&self, start: Vec3, end: Vec3, trace: &mut Trace) {
         self.check(self.first_node, 0.0, 1.0, start, end, trace);
     }
 
@@ -100,6 +126,11 @@ impl Hull<'_> {
                     trace.start_solid = true;
                 } else {
                     trace.all_solid = false;
+                    if Contents(num) == Contents::EMPTY {
+                        trace.in_open = true;
+                    } else {
+                        trace.in_water = true;
+                    }
                 }
                 return true;
             }
