@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Play arquake</title>
+<title>Play ARQuake</title>
 <meta name="description" content="Join a friend for a game of Quake.">
-<meta property="og:title" content="Play arquake with me">
+<meta property="og:title" content="Play ARQuake with me">
 <meta property="og:description" content="Open the link to join the game.">
 <meta property="og:image" content="https://spilikin.github.io/arquake/icon.png">
 <link rel="icon" href="icon.png">
@@ -47,7 +47,19 @@ a { color: #ffa25e; text-shadow: none; }
 }
 .button:hover { background: linear-gradient(#b83a14, #7a200c); box-shadow: 0 0 0 4px #0b0705, 0 0 44px #ff6a1eaa; }
 .button:active { border-color: #2a0803 #a84a22 #d8703a #3a0d05; }
+.download { color: #ffd9b0; font-size: 1.1rem; }
+#invited:not([hidden]) ~ .download {
+  background: linear-gradient(#5a3f2a, #38251a); border-color: #9a7450 #1f130b #1a0f08 #7a5838;
+  box-shadow: 0 0 0 4px #0b0705;
+}
+#invited:not([hidden]) ~ .download:hover { background: linear-gradient(#725138, #4a3222); }
 a:focus-visible { outline: 4px solid #ffd2a0; outline-offset: 6px; }
+/* One click selects the whole command. */
+code {
+  display: block; padding: .75rem; overflow-x: auto; white-space: nowrap; font: inherit; font-size: 13px;
+  color: #ffd9b0; background: #0f0805; border: 3px solid; border-color: #1a0f08 #5a3f2a #5a3f2a #1a0f08;
+  -webkit-user-select: all; user-select: all;
+}
 .small { margin: 1.25rem 0 0; color: #bda283; font-size: 13px; font-weight: 400; }
 [hidden] { display: none !important; }
 </style>
@@ -57,17 +69,19 @@ a:focus-visible { outline: 4px solid #ffd2a0; outline-offset: 6px; }
   <img id="logo" src="icon.png" alt="">
   <div id="invited" hidden>
     <h1 class="carved">You are invited</h1>
-    <p>A friend is waiting for you in arquake.</p>
+    <p>A friend is waiting for you in ARQuake.</p>
     <a class="button carved" id="join">Join the game</a>
-    <p>Not installed yet?</p>
+    <p>Not installed yet? Download it, then come back here to join.</p>
   </div>
   <div id="plain">
-    <h1 class="carved">arquake</h1>
-    <p id="about">Arcus Quake: play with friends, on the Mac.</p>
+    <h1 class="carved">ARQuake</h1>
+    <p id="about">Play with friends</p>
   </div>
   <p id="damaged" hidden>This invitation is incomplete. Please copy the whole link.</p>
-  <p><a href="https://github.com/spilikin/arquake/releases">Download arquake</a></p>
-  <p class="small">For Macs with Apple Silicon and macOS 14.2 or later. You need the files of your own copy of Quake. Once installed, come back here to join.</p>
+  <a class="button download" href="https://github.com/spilikin/arquake/releases/download/v0.2.0/arquake-0.2.0.zip">Download for Apple Silicon</a>
+  <p>Or with <a href="https://brew.sh">Homebrew</a>:</p>
+  <code>brew install --cask spilikin/tap/arquake</code>
+  <p class="small">Needs macOS 14.2 or later and the files of your own copy of Quake.</p>
 </main>
 <script>
 "use strict";
@@ -91,10 +105,10 @@ function carve(element) {
   const pen = canvas.getContext("2d", { willReadFrequently: true });
   const font = "900 19px Copperplate, 'Copperplate Gothic Bold', Georgia, serif";
   pen.font = font;
-  const width = canvas.width = Math.ceil(pen.measureText(text.toUpperCase()).width) + 4;
+  const width = canvas.width = Math.ceil(pen.measureText(text).width) + 4;
   const height = canvas.height = 22;
   pen.font = font;
-  pen.fillText(text.toUpperCase(), 1, 17);
+  pen.fillText(text, 1, 17);
   const image = pen.getImageData(0, 0, width, height);
   const ink = Array.from({ length: width * height }, (_, i) => image.data[i * 4 + 3] > 110);
   const at = (x, y) => x >= 0 && y >= 0 && x < width && y < height && ink[y * width + x];
