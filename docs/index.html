@@ -15,7 +15,7 @@
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
 body {
-  margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+  margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center;
   padding: 1rem; background: #1c110a url(stone.png) 0 0 / 768px; image-rendering: pixelated; color: #d8c0a4;
   font: 700 15px/1.5 ui-monospace, Menlo, monospace;
 }
@@ -56,7 +56,7 @@ a { color: #ffa25e; text-shadow: none; }
 a:focus-visible { outline: 4px solid #ffd2a0; outline-offset: 6px; }
 /* One click selects the whole command. */
 code {
-  display: block; padding: .75rem; overflow-x: auto; white-space: nowrap; font: inherit; font-size: 13px;
+  display: block; padding: .75rem; font: inherit; font-size: 13px;
   color: #ffd9b0; background: #0f0805; border: 3px solid; border-color: #1a0f08 #5a3f2a #5a3f2a #1a0f08;
   -webkit-user-select: all; user-select: all;
 }
