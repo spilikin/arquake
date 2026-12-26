@@ -59,6 +59,8 @@ The single player program contains movement code of its own: jumping, friction i
 
 Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for a Quake folder or game file. `gamedata.rs` copies it to `gamedata` next to the settings, and only that place may ever be replaced or removed. Versions before 0.4 made a link there instead, which still works. The menu can change the copy while the app runs (`Client::change_library`). Opened `arquake://` links arrive there as Apple events.
 
+`update.rs` offers releases from GitHub, `install.rs` puts one in the place of the installed app. It accepts only an app that fulfills the code signing requirement of the running one, so builds without a Developer ID cannot update themselves. Each release needs `arquake-VERSION.zip` with `ARQuake.app` inside, and betas a version such as `0.7.0-beta.1` and the pre-release mark. The cask says `auto_updates true`: Homebrew then compares the version inside the app, so the app must stay in its place and keep its name. Do not put betas into the cask.
+
 Movement runs in fixed 13 ms commands, because the result depends on command length. Rendering interpolates between the last two positions. The view angles are applied every frame.
 
 Colors blend without gamma correction, so use non-sRGB texture formats. Alpha in wall textures marks texels that ignore lighting.

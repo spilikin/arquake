@@ -8,10 +8,12 @@ use protocol::{Mode, PlayerInfo};
 use winit::keyboard::KeyCode;
 
 use crate::audio::OwnSound;
+use crate::client::wrap;
 use crate::hud::cloth_color;
 use crate::library::Library;
 use crate::pictures::{CHAR, Canvas, Font};
 use crate::settings::{ACTIONS, Button, Settings};
+use crate::update::{State, Version};
 
 pub const NUM_SLOTS: usize = 12;
 const NUM_HELP_PAGES: usize = 6;
@@ -38,6 +40,8 @@ const COOP_MAPS: [&str; 5] = ["start", "e1m1", "e2m1", "e3m1", "e4m1"];
 const FREE_COOP_MAPS: [&str; 2] = ["start", "e1m1"];
 const PLAYER_LIMITS: [usize; 4] = [2, 4, 8, 16];
 const FRAG_LIMITS: [u32; 5] = [0, 10, 20, 50, 100];
+/// Place of the updates among the options.
+const UPDATES_ROW: usize = 11;
 const TIME_LIMITS: [u32; 5] = [0, 5, 10, 20, 30];
 
 /// What the menu wants from the rest of the program.
@@ -59,6 +63,10 @@ pub enum Request {
     /// Take another copy of Quake.
     ChooseData,
     RemoveData,
+    CheckUpdates,
+    InstallUpdate,
+    /// Start the version that was installed.
+    Restart,
     Quit,
 }
 
@@ -89,6 +97,8 @@ pub struct Context<'a> {
     pub slots: &'a [Option<String>],
     pub can_save: bool,
     pub hosting: Option<Hosting>,
+    /// Nothing if this program cannot update itself.
+    pub update: Option<&'a State>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +117,8 @@ enum Page {
     Data,
     RemoveData,
     ResetSettings,
+    Updates,
+    Restart,
     Help,
     Quit,
 }
@@ -168,6 +180,14 @@ impl Menu {
         }
     }
 
+    pub fn for_updates(settings: &Settings) -> Self {
+        Self {
+            page: Page::Updates,
+            path: vec![(Page::Main, 2), (Page::Options, UPDATES_ROW)],
+            ..Self::new(settings)
+        }
+    }
+
     pub fn notify(&mut self, notice: &str) {
         self.notice = Some(notice.into());
     }
@@ -175,14 +195,14 @@ impl Menu {
     fn rows(&self, ctx: &Context) -> usize {
         match self.page {
             Page::Main => 5,
-            Page::Single | Page::Multi | Page::Data => 3,
+            Page::Single | Page::Multi | Page::Data | Page::Updates => 3,
             Page::Load | Page::Save => NUM_SLOTS,
             Page::Join => 1 + ctx.settings.recent.len(),
-            Page::Quit | Page::Help | Page::RemoveData | Page::ResetSettings => 1,
+            Page::Quit | Page::Help | Page::RemoveData | Page::ResetSettings | Page::Restart => 1,
             Page::Host => 7,
             Page::Hosting => hosting_rows(ctx).len(),
             Page::Setup => 4,
-            Page::Options => 12,
+            Page::Options => 13,
             Page::Keys => ACTIONS.len(),
         }
     }
@@ -203,7 +223,7 @@ impl Menu {
                 ctx.settings.player = self.player.clone();
                 Some(Request::Apply)
             }
-            Page::Options | Page::Keys => Some(Request::Apply),
+            Page::Options | Page::Keys | Page::Updates => Some(Request::Apply),
             _ => None,
         };
         if let Some((page, row)) = self.path.pop() {
@@ -229,7 +249,13 @@ impl Menu {
             }
             return None;
         }
-        let is_question = [Page::Quit, Page::RemoveData, Page::ResetSettings].contains(&self.page);
+        let is_question = [
+            Page::Quit,
+            Page::RemoveData,
+            Page::ResetSettings,
+            Page::Restart,
+        ]
+        .contains(&self.page);
         if is_question && button == Button::Key(KeyCode::KeyY) {
             return self.select(ctx);
         }
@@ -306,7 +332,11 @@ impl Menu {
             Page::Multi => &[Page::Join, Page::Host, Page::Setup][..],
             Page::Single if self.row > 0 => &[Page::Single, Page::Load, Page::Save][..],
             Page::Options if self.row == 0 => &[Page::Keys][..],
-            Page::Options if self.row == 11 => {
+            Page::Options if self.row == UPDATES_ROW => {
+                self.open(Page::Updates);
+                return None;
+            }
+            Page::Options if self.row == 12 => {
                 self.open(Page::Data);
                 return None;
             }
@@ -344,6 +374,16 @@ impl Menu {
             Page::Quit => Request::Quit,
             Page::Data => Request::ChooseData,
             Page::RemoveData => Request::RemoveData,
+            Page::Updates if self.row == 0 => match ctx.update? {
+                State::Checking | State::Installing(_) => return None,
+                State::Available(_) => Request::InstallUpdate,
+                State::Installed(_) => {
+                    self.open(Page::Restart);
+                    return None;
+                }
+                _ => Request::CheckUpdates,
+            },
+            Page::Restart => Request::Restart,
             Page::ResetSettings => {
                 self.back(ctx);
                 Request::ResetSettings
@@ -430,6 +470,8 @@ impl Menu {
                     _ => return,
                 }
             }
+            Page::Updates if row == 1 => ctx.settings.check_updates = !ctx.settings.check_updates,
+            Page::Updates if row == 2 => ctx.settings.betas = !ctx.settings.betas,
             Page::Help => {
                 self.help_page = turn(self.help_page, NUM_HELP_PAGES) as usize;
             }
@@ -449,7 +491,16 @@ impl Menu {
             return pen.message(notice);
         }
         match self.page {
-            Page::Main => pen.large("ttl_main", "mainmenu", self.row),
+            Page::Main => {
+                pen.large("ttl_main", "mainmenu", self.row);
+                let text = match ctx.update {
+                    Some(State::Available(version)) => {
+                        format!("New version {version}, see options")
+                    }
+                    _ => String::new(),
+                };
+                pen.text(&text, 24.0, 184, Font::White);
+            }
             Page::Single => pen.large("ttl_sgl", "sp_menu", self.row),
             Page::Multi => pen.large("p_multi", "mp_menu", self.row),
             Page::Load | Page::Save => {
@@ -509,6 +560,11 @@ impl Menu {
                 ];
                 pen.rows(&rows.map(|(label, value)| (label, value.into())), self.row);
             }
+            Page::Updates => draw_updates(&mut pen, ctx, self.row),
+            Page::Restart => pen.message(
+                "Start the new version now?\n\nWhat you have not saved is lost.\n\n\
+                 Press Y or Enter to restart.",
+            ),
             Page::RemoveData => pen.message(
                 "Remove Quake from this app?\n\nSaved games and settings stay,\n\
                  and so do your original files.\nThe app closes and asks for\n\
@@ -636,6 +692,37 @@ fn draw_hosting(pen: &mut Pen, ctx: &Context, row: usize) {
     pen.rows(&visible, row - first);
 }
 
+fn draw_updates(pen: &mut Pen, ctx: &Context, row: usize) {
+    let (state, action) = match ctx.update {
+        None => ("Only the installed app can be updated.".into(), ""),
+        Some(State::Unknown) => (String::new(), "check now"),
+        Some(State::Checking) => ("Looking for a new version".into(), ""),
+        Some(State::UpToDate) => ("This is the newest version.".into(), "check again"),
+        Some(State::Available(version)) => (format!("Version {version} is available."), "install"),
+        Some(State::Installing(version)) => (format!("Installing version {version}"), ""),
+        Some(State::Installed(version)) => (format!("Version {version} is installed."), "restart"),
+        Some(State::Failed(reason)) => (reason.clone(), "try again"),
+    };
+    pen.title("p_option");
+    let switch = |on: bool| if on { "on" } else { "off" }.to_string();
+    let version = Version::current().to_string();
+    let rows = [
+        ("Update", action.to_string()),
+        ("Check at start", switch(ctx.settings.check_updates)),
+        ("Beta versions", switch(ctx.settings.betas)),
+    ];
+    pen.rows(&rows, row);
+    pen.text(
+        &format!("You have version {version}."),
+        24.0,
+        104,
+        Font::Bronze,
+    );
+    for (i, line) in wrap(&state, 34).lines().take(5).enumerate() {
+        pen.text(line, 24.0, 120 + 10 * i as i32, Font::White);
+    }
+}
+
 fn draw_options(pen: &mut Pen, s: &Settings, row: usize) {
     let switch = |on: bool| if on { "on" } else { "off" }.to_string();
     let rows = [
@@ -650,6 +737,7 @@ fn draw_options(pen: &mut Pen, s: &Settings, row: usize) {
         ("Modern light", switch(s.modern_light)),
         ("Show speed", switch(s.show_speed)),
         ("Fullscreen", switch(s.fullscreen)),
+        ("Updates", String::new()),
         ("Game data, reset", String::new()),
     ];
     pen.title("p_option");
@@ -696,12 +784,14 @@ impl Pen<'_, '_> {
 
     /// Labels on the left, values on the right.
     fn rows(&mut self, rows: &[(&str, String)], selected: usize) {
+        // Long lists move together to fit on the screen.
+        let step = (152 / rows.len() as i32).min(16);
         for (i, (label, value)) in rows.iter().enumerate() {
-            let y = 40 + 16 * i as i32;
+            let y = 40 + step * i as i32;
             self.text(label, 152.0 - label.len() as f32 * CHAR, y, Font::Bronze);
             self.text(value, 176.0, y, Font::White);
         }
-        self.cursor(160.0, 40 + 16 * selected as i32);
+        self.cursor(160.0, 40 + step * selected as i32);
     }
 
     fn cursor(&mut self, x: f32, y: i32) {

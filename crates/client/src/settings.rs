@@ -171,6 +171,10 @@ pub struct Settings {
     pub modern_light: bool,
     pub show_speed: bool,
     pub fullscreen: bool,
+    /// Whether to look for a new version at every start.
+    pub check_updates: bool,
+    /// Whether unfinished versions count, too.
+    pub betas: bool,
     /// The server that was joined last.
     pub address: String,
     /// Names and addresses of the games joined last, the latest first.
@@ -198,6 +202,8 @@ impl Default for Settings {
             modern_light: true,
             show_speed: false,
             fullscreen: false,
+            check_updates: true,
+            betas: false,
             address: String::new(),
             recent: Vec::new(),
             internet: true,
@@ -216,6 +222,8 @@ impl Settings {
         self.recent = old.recent;
         self.internet = old.internet;
         self.relay = old.relay;
+        self.check_updates = old.check_updates;
+        self.betas = old.betas;
     }
 
     pub fn action(&self, button: Button) -> Option<Action> {
@@ -274,6 +282,8 @@ impl Settings {
             format!("modern_light {}", self.modern_light),
             format!("show_speed {}", self.show_speed),
             format!("fullscreen {}", self.fullscreen),
+            format!("check_updates {}", self.check_updates),
+            format!("betas {}", self.betas),
             format!("address {}", self.address),
             format!("internet {}", self.internet),
             format!("relay {}", self.relay),
@@ -314,6 +324,8 @@ impl Settings {
                 "modern_light" => set(&mut settings.modern_light, value),
                 "show_speed" => set(&mut settings.show_speed, value),
                 "fullscreen" => set(&mut settings.fullscreen, value),
+                "check_updates" => set(&mut settings.check_updates, value),
+                "betas" => set(&mut settings.betas, value),
                 "address" => settings.address = value.into(),
                 "internet" => set(&mut settings.internet, value),
                 "relay" => settings.relay = value.into(),

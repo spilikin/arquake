@@ -34,7 +34,11 @@ keeps a copy of what it needs in `~/Library/Application Support/arquake`.
 To choose another copy, to remove it from the app or to reset the options, press
 Command and comma and open the last item, "Game data, reset".
 
-To update or remove it:
+The app looks for a new version on GitHub when it starts and installs it when you
+say so: "Updates" in the options. There you can also ask for beta versions or turn
+the check off. Homebrew notices such updates, so you can use both.
+
+To update or remove it with Homebrew:
 
 ```sh
 brew upgrade --cask arquake

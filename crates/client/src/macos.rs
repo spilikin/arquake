@@ -27,6 +27,9 @@ static LINK: Mutex<Option<String>> = Mutex::new(None);
 /// Whether the item for the settings was chosen.
 static SETTINGS: AtomicBool = AtomicBool::new(false);
 
+/// Whether the item for updates was chosen.
+static UPDATES: AtomicBool = AtomicBool::new(false);
+
 define_class!(
     // SAFETY: NSObject has no rules for subclasses, and there is no Drop.
     #[unsafe(super(NSObject))]
@@ -52,6 +55,11 @@ define_class!(
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _: &NSMenuItem) {
             SETTINGS.store(true, Ordering::Relaxed);
+        }
+
+        #[unsafe(method(showUpdates:))]
+        fn show_updates(&self, _: &NSMenuItem) {
+            UPDATES.store(true, Ordering::Relaxed);
         }
 
         #[unsafe(method(handleEvent:withReplyEvent:))]
@@ -91,8 +99,8 @@ pub fn take_link() -> Option<String> {
     LINK.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
-/// Adds the usual item to the menu bar that winit has made.
-pub fn add_settings_item() {
+/// Adds the usual items to the menu bar that winit has made.
+pub fn add_menu_items() {
     /// Below the item about the app and a line.
     const POSITION: isize = 2;
     let Some(main_thread) = MainThreadMarker::new() else {
@@ -103,22 +111,34 @@ pub fn add_settings_item() {
     let Some(menu) = menu.filter(|menu| menu.numberOfItems() >= POSITION) else {
         return;
     };
-    // SAFETY: NSObject can always be created like this. The receiver has the
-    // method with this signature and stays forever.
-    let item = unsafe {
-        let receiver: Retained<Receiver> = msg_send![Receiver::alloc(), init];
-        let item = NSMenuItem::initWithTitle_action_keyEquivalent(
-            main_thread.alloc(),
-            &NSString::from_str("Settings…"),
-            Some(sel!(showSettings:)),
-            &NSString::from_str(","),
-        );
-        item.setTarget(Some(&receiver));
-        std::mem::forget(receiver);
-        item
+    let item = |title: &str, action, key: &str| {
+        // SAFETY: NSObject can always be created like this. The receiver has
+        // the methods with this signature and stays forever.
+        unsafe {
+            let receiver: Retained<Receiver> = msg_send![Receiver::alloc(), init];
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                main_thread.alloc(),
+                &NSString::from_str(title),
+                Some(action),
+                &NSString::from_str(key),
+            );
+            item.setTarget(Some(&receiver));
+            std::mem::forget(receiver);
+            item
+        }
     };
-    menu.insertItem_atIndex(&item, POSITION);
-    menu.insertItem_atIndex(&NSMenuItem::separatorItem(main_thread), POSITION + 1);
+    let items = [
+        item("Check for Updates…", sel!(showUpdates:), ""),
+        item("Settings…", sel!(showSettings:), ","),
+        NSMenuItem::separatorItem(main_thread),
+    ];
+    for (position, item) in (POSITION..).zip(items) {
+        menu.insertItem_atIndex(&item, position);
+    }
+}
+
+pub fn take_update_request() -> bool {
+    UPDATES.swap(false, Ordering::Relaxed)
 }
 
 pub fn take_settings_request() -> bool {

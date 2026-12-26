@@ -7,6 +7,8 @@ mod game;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod gamedata;
 mod hud;
+#[cfg(target_os = "macos")]
+mod install;
 mod library;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -18,6 +20,7 @@ mod pictures;
 mod predict;
 mod settings;
 mod transport;
+mod update;
 mod view;
 
 use std::error::Error;

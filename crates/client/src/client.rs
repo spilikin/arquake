@@ -20,6 +20,7 @@ use crate::menu::{Context, HostChoice, Hosting, Menu, NUM_SLOTS, Request};
 use crate::pictures::{CHAR, Canvas, Font};
 use crate::settings::{Action, Button, Settings, Storage};
 use crate::transport::Transport;
+use crate::update::Updater;
 
 const FIRST_MAP: &str = "start";
 const QUICK_SAVE: &str = "quick";
@@ -53,7 +54,11 @@ pub struct Client {
     has_old_pictures: bool,
     /// Somebody wants to choose another copy of Quake.
     pub wants_data: bool,
+    /// Nothing if this program is not an installed app.
+    pub updater: Option<Updater>,
     pub is_over: bool,
+    /// The new version should start when this one is over.
+    pub wants_restart: bool,
 }
 
 /// What has to be known to start a game.
@@ -97,7 +102,9 @@ impl Client {
             is_stale: false,
             has_old_pictures: false,
             wants_data: false,
+            updater: None,
             is_over: false,
+            wants_restart: false,
         }
     }
 
@@ -315,6 +322,18 @@ impl Client {
         self.chat = None;
     }
 
+    pub fn open_updates(&mut self) {
+        self.open_settings();
+        self.menu = Some(Menu::for_updates(&self.settings));
+        self.check_updates();
+    }
+
+    pub fn check_updates(&mut self) {
+        if let Some(updater) = &mut self.updater {
+            updater.check(self.settings.betas);
+        }
+    }
+
     /// Where the app keeps its copy of Quake.
     pub fn game_data(&self) -> std::io::Result<PathBuf> {
         self.storage.game_data()
@@ -367,6 +386,7 @@ impl Client {
             slots: &self.slots,
             can_save,
             hosting,
+            update: self.updater.as_ref().map(Updater::state),
         };
         let request = menu.press(button, text, &mut context);
         for sound in menu.sounds.drain(..) {
@@ -478,6 +498,16 @@ impl Client {
                         "this app has no Quake of its own, it runs from another folder".into(),
                     );
                 }
+                self.is_over = true;
+            }
+            Request::CheckUpdates => self.check_updates(),
+            Request::InstallUpdate => {
+                if let Some(updater) = &mut self.updater {
+                    updater.install();
+                }
+            }
+            Request::Restart => {
+                self.wants_restart = true;
                 self.is_over = true;
             }
             Request::Quit => self.is_over = true,
@@ -593,6 +623,9 @@ impl Client {
     /// Lets time pass.
     pub fn advance(&mut self, frame_time: f64) {
         self.time += frame_time;
+        if let Some(updater) = &mut self.updater {
+            updater.poll(self.settings.betas);
+        }
         if self.is_paused() {
             return;
         }
@@ -704,6 +737,7 @@ impl Client {
                 slots: &self.slots,
                 can_save: false,
                 hosting,
+                update: self.updater.as_ref().map(Updater::state),
             };
             menu.draw(&mut canvas, &context, self.time);
         }
@@ -735,7 +769,7 @@ fn slot_name(slot: usize) -> String {
 }
 
 /// Breaks a text into lines of at most `width` letters, if words allow it.
-fn wrap(text: &str, width: usize) -> String {
+pub fn wrap(text: &str, width: usize) -> String {
     let mut lines = vec![String::new()];
     for word in text.split_whitespace() {
         let last = lines.len() - 1;

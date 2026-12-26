@@ -15,6 +15,7 @@ use crate::client::Client;
 use crate::library::Library;
 use crate::options::Options;
 use crate::settings::Button;
+use crate::update::Updater;
 
 /// A hidden window is not drawn. After this time without drawing, a game with
 /// others goes on anyway.
@@ -27,6 +28,10 @@ type Import = std::sync::mpsc::Receiver<Result<bool, String>>;
 
 pub fn run(mut client: Client, options: &Options) -> Result<(), Box<dyn Error>> {
     client.settings.fullscreen |= options.fullscreen;
+    client.updater = Updater::for_this_app();
+    if client.settings.check_updates {
+        client.check_updates();
+    }
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     #[cfg(target_os = "macos")]
@@ -46,6 +51,10 @@ pub fn run(mut client: Client, options: &Options) -> Result<(), Box<dyn Error>> 
     };
     event_loop.run_app(&mut app)?;
     app.client.close();
+    #[cfg(target_os = "macos")]
+    if let Some(updater) = app.client.updater.filter(|_| app.client.wants_restart) {
+        crate::install::open_again(updater.app())?;
+    }
     app.error.map_or(Ok(()), Err)
 }
 
@@ -236,7 +245,7 @@ impl ApplicationHandler for App<'_> {
                 #[cfg(target_os = "macos")]
                 {
                     crate::macos::show_in_dock();
-                    crate::macos::add_settings_item();
+                    crate::macos::add_menu_items();
                 }
                 self.screen = Some(screen);
                 self.last_frame = Instant::now();
@@ -295,6 +304,9 @@ impl ApplicationHandler for App<'_> {
         {
             if crate::macos::take_settings_request() {
                 self.client.open_settings();
+            }
+            if crate::macos::take_update_request() {
+                self.client.open_updates();
             }
             self.import_data();
         }
