@@ -19,6 +19,7 @@ mod options;
 mod pack;
 mod pictures;
 mod predict;
+mod routes;
 mod settings;
 mod transport;
 mod update;

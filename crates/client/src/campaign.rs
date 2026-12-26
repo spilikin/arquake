@@ -47,7 +47,7 @@ impl Expansion {
 
     /// Name of the file that holds the whole expansion.
     pub fn file(&self) -> String {
-        format!("{}.arq", self.id)
+        format!("quake-{}.arq", self.id)
     }
 
     /// Where it lies in a folder with Quake, if it does.

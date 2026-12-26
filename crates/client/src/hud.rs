@@ -236,8 +236,8 @@ fn draw_scores(canvas: &mut Canvas, library: &Library, status: &Status) {
         }
         canvas.text(&info.name, left + 48.0, y, Font::White);
         if let Some(ping) = score.ping {
-            let way = if ping.is_relayed { " relay" } else { "" };
-            let text = format!("{:4} ms{way}", ping.milliseconds.min(9999));
+            let way = if ping.is_relayed { "relay" } else { "direct" };
+            let text = format!("{:4} ms {way}", ping.milliseconds.min(9999));
             canvas.text(&text, left + 22.0 * CHAR, y, Font::Bronze);
         }
     }

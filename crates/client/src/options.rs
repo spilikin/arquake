@@ -17,7 +17,7 @@ Without --map, --host or --join, the game starts with its menu.
 
   --map NAME           play this map alone
   --game NAME          play an expansion of the rerelease: mg3. It lies beside
-                       id1, or as mg3.arq beside quake.arq
+                       id1, or as quake-mg3.arq beside quake.arq
   --skill N            0 easy, 1 normal, 2 hard, 3 nightmare (default: 1)
 
   --join ADDRESS       join a game, by invitation or by address in the local

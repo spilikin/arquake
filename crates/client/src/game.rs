@@ -22,6 +22,7 @@ use crate::entities::Entities;
 use crate::library::{LEVEL_MODELS, Library};
 use crate::messages::Messages;
 use crate::predict::Surroundings;
+use crate::routes::{Routes, Way};
 use crate::view::{Motion, View};
 
 /// Longer pauses are dropped instead of caught up with.
@@ -77,6 +78,7 @@ pub struct Game {
     play: Option<Play>,
     changes: Vec<Change>,
     pub messages: Messages,
+    routes: Routes,
     angles: Vec3,
     impulse: u8,
 }
@@ -225,6 +227,7 @@ impl Game {
             play: None,
             changes: Vec::new(),
             messages: Messages::default(),
+            routes: Routes::default(),
             angles: Vec3::ZERO,
             impulse: 0,
         }
@@ -366,6 +369,8 @@ impl Game {
         self.messages = Messages::default();
         self.angles = Vec3::ZERO;
         self.connection.ready(level.number);
+        let is_there = |player| level.players.iter().any(|(number, _)| *number == player);
+        self.routes.keep_only(is_there);
         self.changes.clear();
         self.changes.push(Change::Level);
         let play = Play::new(level, loaded.bsp, &self.library);
@@ -385,11 +390,46 @@ impl Game {
             Event::Turn(angles) => self.angles = Vec3::new(angles[0], angles[1], 0.0),
             Event::Track(track) => self.audio.play_music(track),
             event => {
+                match event {
+                    Event::Ping(player, milliseconds, is_relayed) => {
+                        let ping = Ping {
+                            milliseconds,
+                            is_relayed,
+                        };
+                        self.tell_route(player, ping);
+                    }
+                    Event::Player(player, None) => self.routes.forget(player),
+                    _ => {}
+                }
                 if let Some(play) = &mut self.play {
                     play.handle(event, &self.library, &self.audio, &mut self.changes);
                 }
             }
         }
+    }
+
+    /// Guests learn about their own connection, the host about all of them.
+    fn tell_route(&mut self, player: usize, ping: Ping) {
+        let Some(play) = &self.play else {
+            return;
+        };
+        if self.host.is_none() && player != play.level.player {
+            return;
+        }
+        let Some(way) = self.routes.update(player, ping) else {
+            return;
+        };
+        let way = match way {
+            Way::Direct => "directly",
+            Way::Relay => "through a relay",
+        };
+        let info = play.level.players.iter().find(|(n, _)| *n == player);
+        let who = match info {
+            Some((_, info)) if self.host.is_some() => format!("{} is connected", info.name),
+            _ => "Connected".into(),
+        };
+        let text = format!("{who} {way}, {} ms\n", ping.milliseconds);
+        self.messages.print(&text, self.clock);
     }
 
     /// Draws up the scene. `frame_time` is 0 while the game pauses.
@@ -855,14 +895,18 @@ mod tests {
     use server::Settings;
     use std::path::{Path, PathBuf};
 
-    /// Walks forward and returns how far each frame moved.
-    fn walk(loss: f64, delay: u64) -> Vec<f32> {
-        const FRAMES: usize = 100;
+    fn library() -> Rc<Library> {
         let data = std::env::var_os("ARQUAKE_DATA").map_or_else(
             || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata"),
             PathBuf::from,
         );
-        let library = Rc::new(Library::open(&data.join("id1"), None).unwrap());
+        Rc::new(Library::open(&data.join("id1"), None).unwrap())
+    }
+
+    /// Walks forward and returns how far each frame moved.
+    fn walk(loss: f64, delay: u64) -> Vec<f32> {
+        const FRAMES: usize = 100;
+        let library = library();
         let audio = Rc::new(Audio::silent(Rc::clone(&library)));
         let settings = Settings {
             mode: Mode::Coop,
@@ -911,5 +955,69 @@ mod tests {
         for (i, (good, bad)) in good.iter().zip(&bad).enumerate() {
             assert!((good - bad).abs() < 0.5, "frame {i}: {good} and {bad}");
         }
+    }
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn guests_and_host_learn_how_they_are_connected() {
+        struct Relayed(Box<dyn Link>);
+        impl Link for Relayed {
+            fn send(&mut self, packet: &[u8]) -> std::io::Result<()> {
+                self.0.send(packet)
+            }
+            fn receive(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+                self.0.receive()
+            }
+            fn is_relayed(&self) -> bool {
+                true
+            }
+        }
+        let library = library();
+        let audio = Rc::new(Audio::silent(Rc::clone(&library)));
+        let source = library.source(Mode::Coop).unwrap();
+        let settings = Settings {
+            mode: Mode::Coop,
+            max_players: 3,
+            ..Settings::default()
+        };
+        let campaigns = Rc::new(Campaigns::only(library));
+        let mut host = Host::new(source, settings, "e1m1").unwrap();
+        let mut guests = [false, true].map(|is_relayed| {
+            let (a, b) = memory::pair();
+            let a = Box::new(BadLink::new(a, 0.0, 0, 1));
+            host.connect(if is_relayed { Box::new(Relayed(a)) } else { a });
+            let link = Box::new(BadLink::new(b, 0.0, 0, 2));
+            let info = PlayerInfo {
+                name: if is_relayed { "Far" } else { "Near" }.into(),
+                ..PlayerInfo::default()
+            };
+            Game::join(Rc::clone(&campaigns), Rc::clone(&audio), link, info)
+        });
+        let own = PlayerInfo::default();
+        let mut game = Game::host(campaigns, audio, host, own);
+        let mut heard = [const { Vec::<String>::new() }; 3];
+        for _ in 0..900 {
+            game.advance(TICK, Input::default()).unwrap();
+            for guest in &mut guests {
+                guest.advance(TICK, Input::default()).unwrap();
+            }
+            let all = [&game, &guests[0], &guests[1]];
+            for (heard, game) in heard.iter_mut().zip(all) {
+                for line in game.messages.log(game.clock) {
+                    let line = line.split(',').next().unwrap();
+                    if line.contains("onnected") && !heard.iter().any(|h| h == line) {
+                        heard.push(line.into());
+                    }
+                }
+            }
+        }
+        let [host, near, far] = heard;
+        let expected = [
+            "Near is connected directly",
+            "Far is connected through a relay",
+        ];
+        assert_eq!(host, expected);
+        assert_eq!(near, ["Connected directly"]);
+        assert_eq!(far, ["Connected through a relay"]);
     }
 }

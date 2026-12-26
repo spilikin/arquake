@@ -571,17 +571,17 @@ mod tests {
         }
         assert!(!add_from(&dir("plain"), &place).unwrap());
         assert!(add_from(&dir("files/other name.arq"), &place).unwrap());
-        assert_eq!(installed(), Some(place.join("mg3.arq")));
+        assert_eq!(installed(), Some(place.join("quake-mg3.arq")));
         assert!(add_from(&dir("files/quake.arq"), &place).is_err());
         assert!(import_from(&dir("files/other name.arq"), &place).is_err());
 
         // An unfinished copy does not count.
         root.write("bad/rerelease/mg3/pak0.pak", EMPTY_PAK);
         assert!(add_from(&dir("bad"), &place).is_err());
-        assert!(place.join("mg3.arq").is_file());
+        assert!(place.join("quake-mg3.arq").is_file());
         assert!(!place.join("mg3.new").exists());
         assert!(import_from(&dir("files"), &place).unwrap());
-        assert!(place.join(GAME_FILE).is_file() && place.join("mg3.arq").is_file());
+        assert!(place.join(GAME_FILE).is_file() && place.join("quake-mg3.arq").is_file());
     }
 
     #[test]

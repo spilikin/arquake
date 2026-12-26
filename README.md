@@ -120,10 +120,10 @@ edition. Maps, models and pictures stay exactly the same. Music and the sounds o
 the rerelease are compressed with Opus.
 
 The expansion goes into a file of its own, about 135 MB instead of 570 MB. Keep
-the name `mg3.arq` and put it beside `quake.arq`:
+the name `quake-mg3.arq` and put it beside `quake.arq`:
 
 ```sh
-arquake --game mg3 --pack mg3.arq
+arquake --game mg3 --pack quake-mg3.arq
 ```
 
 The rerelease has more detailed monsters, weapons and items, which show
@@ -151,11 +151,13 @@ The invitation of a computer stays the same until its owner replaces it in the
 menu. Guests can be removed there, too.
 
 Connections use [iroh](https://www.iroh.computer). They are encrypted and go
-directly from player to player if the networks allow it. Players can then see
-each other's IP address. Otherwise a relay server passes on the packets, which
-it cannot read. The public relays are free but limited, which is enough for
-about four guests. `--relay URL`, or `relay URL` in `settings.txt`, uses another
-one.
+directly from player to player if the networks allow it. The game says so when
+somebody joins and when it changes: "Connected directly, 23 ms" or "Connected
+through a relay, 80 ms". The scores (Tab) show it for every player. Players can
+then see each other's IP address. Otherwise a relay server passes on the
+packets, which it cannot read. The public relays are free but limited, which is
+enough for about four guests. `--relay URL`, or `relay URL` in `settings.txt`,
+uses another one.
 
 In the local network, `--join ADDRESS` works without the internet, over UDP port
 27500. That connection is not encrypted.

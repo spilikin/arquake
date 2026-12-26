@@ -60,7 +60,7 @@ Programs also write console commands with `localcmd` and `stuffcmd`. `console.rs
 
 ## Expansions
 
-A campaign is a string: empty for the main game (`MAIN`), otherwise the `id` in `EXPANSIONS` (`campaign.rs`), so far only `mg3`. To support another one, add it there with its maps and a `marker`, a file that only it contains. Expansions need the rerelease and use its files where they have none of their own. They lie in `rerelease/<id>/` or in `<id>.arq` beside the main game, for the app as well as in `gamedata/`.
+A campaign is a string: empty for the main game (`MAIN`), otherwise the `id` in `EXPANSIONS` (`campaign.rs`), so far only `mg3`. To support another one, add it there with its maps and a `marker`, a file that only it contains. Expansions need the rerelease and use its files where they have none of their own. They lie in `rerelease/<id>/` or in `quake-<id>.arq` beside the main game, for the app as well as in `gamedata/`.
 
 The campaign is part of `Level` and of saved games. When the server names another one, `Game` changes its library and `Client` loads the pictures and sounds again. Saved games keep the format of version 1 at the beginning, so append new fields at the end and give them defaults.
 
