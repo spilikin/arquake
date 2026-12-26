@@ -15,14 +15,14 @@ mod sprite;
 mod textures;
 
 use bytemuck::{Pod, Zeroable};
-use formats::{Bsp, Mdl, Palette, Sprite};
+use formats::{Bsp, Md5, Mdl, Palette, Sprite};
 use pmove::{Vec3, angle_vectors};
 
 pub use gpu::Error;
 use gpu::{Gpu, Target};
 use instance::{Instance, InstanceBuffer};
 use map::{Kind, MapMesh, Pipelines};
-use model::ModelMesh;
+use model::{ModelMesh, Shape};
 use overlay::Overlay;
 pub use overlay::{PictureData, Quad};
 pub use particles::Particle;
@@ -83,6 +83,11 @@ pub enum Model<'a> {
     /// An item made like a map, such as a box of ammo.
     Bsp(&'a Bsp),
     Mdl(&'a Mdl),
+    Md5 {
+        model: &'a Md5,
+        /// Turns around, like a weapon waiting to be picked up.
+        rotates: bool,
+    },
     Sprite(&'a Sprite),
 }
 
@@ -215,7 +220,17 @@ impl Renderer {
                 mesh.show_all(&gpu.queue, bsp);
                 Mesh::Bsp(Box::new(mesh))
             }
-            Model::Mdl(mdl) => Mesh::Mdl(ModelMesh::new(gpu, pipelines, name, mdl, palette)),
+            Model::Mdl(mdl) => Mesh::Mdl(ModelMesh::new(
+                gpu,
+                pipelines,
+                name,
+                Shape::mdl(mdl),
+                palette,
+            )),
+            Model::Md5 { model, rotates } => {
+                let shape = Shape::md5(model, *rotates);
+                Mesh::Mdl(ModelMesh::new(gpu, pipelines, name, shape, palette))
+            }
             Model::Sprite(sprite) => Mesh::Sprite(SpriteMesh::new(gpu, pipelines, sprite, palette)),
         })
     }

@@ -55,7 +55,10 @@ pub fn is_needed(name: &str) -> bool {
         ("gfx/", &["lmp"]),
         ("maps/", &["bsp", "lit"]),
         ("music/", &["mp3", "ogg", "opus"]),
-        ("progs/", &["bsp", "mdl", "spr"]),
+        (
+            "progs/",
+            &["bsp", "lmp", "md5anim", "md5mesh", "mdl", "spr"],
+        ),
         ("sound/", &["wav"]),
     ];
     let extension = name.rsplit('.').next().unwrap_or_default();

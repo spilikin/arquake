@@ -96,6 +96,10 @@ This writes everything that the game needs into one file: about 70 MB instead of
 edition. Maps, models and pictures stay exactly the same. Music and the sounds of
 the rerelease are compressed with Opus.
 
+The rerelease has more detailed monsters, weapons and items, which show
+automatically. Files that were packed with version 0.4 or older still work, but
+lack them. Pack again to get them.
+
 To play it, choose it in the app, or use `--basedir quake.arq`. The file contains copyrighted game data, so keep it to yourself.
 
 ## Play together

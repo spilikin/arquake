@@ -5,7 +5,9 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use formats::{Bsp, GameFiles, Mdl, Palette, Sound, Sprite};
+use formats::md5::Vertex;
+use formats::mdl::flags;
+use formats::{Bsp, GameFiles, Md5, Mdl, Palette, Sound, Sprite};
 use protocol::{Level, Mode, checksum};
 use render::Renderer;
 use server::{GameError, LevelSource, Progs, Texts};
@@ -29,6 +31,37 @@ pub const EXPLOSION: usize = 0;
 pub const FIRST_BOLT: usize = 1;
 /// Number of a level's first model for the renderer.
 pub const LEVEL_MODELS: usize = OWN_MODELS.len();
+
+/// Boxes that were made like maps, with their detailed model, the middle of the
+/// box and whether the model must turn by a right angle. Maps start at a
+/// corner, models in the middle.
+const BOXES: [(&str, &str, [f32; 2], bool); 11] = [
+    ("maps/b_batt0.bsp", "progs/cellssmall", [12.0, 12.0], false),
+    ("maps/b_batt1.bsp", "progs/cellslarge", [16.0, 16.0], false),
+    ("maps/b_bh10.bsp", "progs/health15", [16.0, 16.0], false),
+    ("maps/b_bh25.bsp", "progs/health25", [16.0, 16.0], false),
+    ("maps/b_bh100.bsp", "progs/health100", [16.0, 16.0], false),
+    ("maps/b_nail0.bsp", "progs/nailssmall", [12.0, 12.0], false),
+    ("maps/b_nail1.bsp", "progs/nailslarge", [16.0, 16.0], false),
+    ("maps/b_rock0.bsp", "progs/rocketssmall", [8.0, 8.0], false),
+    ("maps/b_rock1.bsp", "progs/rocketslarge", [16.0, 8.0], true),
+    (
+        "maps/b_shell0.bsp",
+        "progs/shellssmall",
+        [12.0, 12.0],
+        false,
+    ),
+    (
+        "maps/b_shell1.bsp",
+        "progs/shellslarge",
+        [16.0, 16.0],
+        false,
+    ),
+];
+/// The detailed boxes were made smaller than the old ones.
+const BOX_SCALE: f32 = 1.6;
+/// The only detailed model that points up instead of forward.
+const UPRIGHT_MODEL: &str = "progs/grenade.mdl";
 
 /// The installed game: levels, models, pictures and sounds.
 pub struct Library {
@@ -57,6 +90,7 @@ enum Loaded {
     Map(usize),
     Bsp(Box<Bsp>),
     Mdl(Mdl),
+    Md5 { model: Md5, rotates: bool },
     Sprite(Sprite),
 }
 
@@ -67,6 +101,10 @@ impl Loaded {
             Self::Map(part) => render::Model::Map(*part),
             Self::Bsp(bsp) => render::Model::Bsp(bsp),
             Self::Mdl(mdl) => render::Model::Mdl(mdl),
+            Self::Md5 { model, rotates } => render::Model::Md5 {
+                model,
+                rotates: *rotates,
+            },
             Self::Sprite(sprite) => render::Model::Sprite(sprite),
         }
     }
@@ -210,11 +248,24 @@ impl Library {
         let load = || -> formats::Result<Loaded> {
             let data = self.files.read(name)?;
             Ok(if name.ends_with(".bsp") {
-                Loaded::Bsp(Box::new(Bsp::parse(&data, None)?))
+                match self.detailed_box(name) {
+                    Some(model) => Loaded::Md5 {
+                        model,
+                        rotates: false,
+                    },
+                    None => Loaded::Bsp(Box::new(Bsp::parse(&data, None)?)),
+                }
             } else if name.ends_with(".spr") {
                 Loaded::Sprite(Sprite::parse(&data)?)
             } else {
-                Loaded::Mdl(Mdl::parse(&data)?)
+                let mdl = Mdl::parse(&data)?;
+                match self.detailed_model(name, &mdl) {
+                    Some(model) => Loaded::Md5 {
+                        model,
+                        rotates: mdl.flags & flags::ROTATES != 0,
+                    },
+                    None => Loaded::Mdl(mdl),
+                }
             })
         };
         // Some programs name files that were never released.
@@ -222,6 +273,52 @@ impl Library {
             eprintln!("{name}: {e}");
             Loaded::None
         })
+    }
+
+    /// The model that the rerelease shows instead, if it can stand in for every
+    /// frame. Programs choose frames by number.
+    fn detailed_model(&self, name: &str, mdl: &Mdl) -> Option<Md5> {
+        let mut model = self.load_md5(name.strip_suffix(".mdl")?)?;
+        if name == UPRIGHT_MODEL {
+            for Vertex { position, normal } in model.poses.iter_mut().flatten() {
+                [*position, *normal] = [*position, *normal].map(|[x, y, z]| [z, y, -x]);
+            }
+        }
+        let is_plain = mdl.frames.len() == mdl.poses.len();
+        (is_plain && model.poses.len() >= mdl.frames.len()).then_some(model)
+    }
+
+    fn detailed_box(&self, name: &str) -> Option<Md5> {
+        let mut boxes = BOXES.iter();
+        let &(_, detailed, middle, turns) = boxes.find(|(old, ..)| *old == name)?;
+        let mut model = self.load_md5(detailed)?;
+        for Vertex { position, normal } in model.poses.iter_mut().flatten() {
+            if turns {
+                [*position, *normal] = [*position, *normal].map(|[x, y, z]| [y, -x, z]);
+            }
+            *position = position.map(|v| v * BOX_SCALE);
+            position[0] += middle[0];
+            position[1] += middle[1];
+        }
+        Some(model)
+    }
+
+    /// `name` comes without its extension.
+    fn load_md5(&self, name: &str) -> Option<Md5> {
+        let mesh = self.files.read(&format!("{name}.md5mesh")).ok()?;
+        let animation = self.files.read(&format!("{name}.md5anim")).ok();
+        let image = |skin, image| {
+            let name = format!("{name}_{skin:02}_{image:02}.lmp");
+            self.files.read(&name).ok()
+        };
+        let images = |skin| (0..100).map_while(|i| image(skin, i)).collect::<Vec<_>>();
+        let skins: Vec<_> = (0..100)
+            .map(images)
+            .take_while(|images| !images.is_empty())
+            .collect();
+        Md5::parse(&mesh, animation.as_deref(), &skins)
+            .map_err(|e| eprintln!("{name}: {e}"))
+            .ok()
     }
 
     /// How a model behaves on its own, see [`formats::mdl::flags`].
@@ -296,6 +393,64 @@ mod tests {
         assert!(start("id1") == expected("id1/music/track01.mp3"));
         if data.join("rerelease/id1").is_dir() {
             assert!(start("rerelease/id1") == expected("rerelease/id1/music/track02.ogg"));
+        }
+    }
+
+    /// Lowest and highest corner.
+    fn bounds(points: impl Iterator<Item = [f32; 3]>) -> [[f32; 3]; 2] {
+        points.fold([[f32::MAX; 3], [f32::MIN; 3]], |[low, high], p| {
+            [
+                [0, 1, 2].map(|i| low[i].min(p[i])),
+                [0, 1, 2].map(|i| high[i].max(p[i])),
+            ]
+        })
+    }
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn detailed_models_stand_where_the_old_ones_do() {
+        let data = std::env::var_os("ARQUAKE_DATA").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata"),
+            Into::into,
+        );
+        let dir = data.join("rerelease/id1");
+        if !dir.is_dir() {
+            return;
+        }
+        let library = Library::open(&dir, None).unwrap();
+        let names = library.files.packed_names().into_iter();
+        let names =
+            names.filter_map(|name| Some(format!("{}.mdl", name.strip_suffix(".md5mesh")?)));
+        let names: Vec<_> = names.filter(|name| library.files.contains(name)).collect();
+        assert_eq!(names.len(), 48);
+        for name in names {
+            let mdl = Mdl::parse(&library.files.read(&name).unwrap()).unwrap();
+            let model = library.detailed_model(&name, &mdl).expect(&name);
+            assert_eq!(model.skins.len(), mdl.skins.len(), "{name}");
+            // Flashes of weapons are hidden in other places.
+            if name.starts_with("progs/v_") {
+                continue;
+            }
+            for (number, (old, new)) in mdl.poses.iter().zip(&model.poses).enumerate() {
+                let old = old
+                    .iter()
+                    .map(|v| [0, 1, 2].map(|i| f32::from(v[i]) * mdl.scale[i] + mdl.origin[i]));
+                let (old, new) = (bounds(old), bounds(new.iter().map(|v| v.position)));
+                for i in 0..3 {
+                    let size = (old[1][i] - old[0][i]).max(16.0);
+                    let distance = (old[0][i] + old[1][i] - new[0][i] - new[1][i]).abs() / 2.0;
+                    assert!(distance < 0.5 * size, "{name}, frame {number}");
+                }
+            }
+        }
+        for (name, ..) in BOXES {
+            let bsp = Bsp::parse(&library.files.read(name).unwrap(), None).unwrap();
+            let model = library.detailed_box(name).expect(name);
+            let old = bounds(bsp.faces.iter().flat_map(|f| f.vertices.iter().copied()));
+            let new = bounds(model.poses[0].iter().map(|v| v.position));
+            for (old, new) in old.iter().flatten().zip(new.iter().flatten()) {
+                assert!((old - new).abs() < 1.1, "{name}");
+            }
         }
     }
 }
