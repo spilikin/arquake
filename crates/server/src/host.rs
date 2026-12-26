@@ -30,6 +30,10 @@ pub trait LevelSource {
     /// The game code with the checksum of its file.
     fn program(&self) -> (Rc<Progs>, u32);
     fn texts(&self) -> Rc<Texts>;
+    /// See [`Level::campaign`].
+    fn campaign(&self) -> &str {
+        ""
+    }
 }
 
 pub struct Host {
@@ -47,6 +51,7 @@ pub struct Host {
     ticks: u64,
     /// Belongs to the player of a saved game, until that player connects.
     saved_inventory: Option<Inventory>,
+    is_over: bool,
 }
 
 /// Somebody who is connected.
@@ -103,6 +108,7 @@ impl Host {
             peers: Vec::new(),
             ticks: 0,
             saved_inventory: None,
+            is_over: false,
         }
     }
 
@@ -134,6 +140,11 @@ impl Host {
 
     pub fn map(&self) -> &str {
         &self.map
+    }
+
+    /// Whether the players have reached the end of the story.
+    pub fn is_over(&self) -> bool {
+        self.is_over
     }
 
     pub fn mode(&self) -> Mode {
@@ -195,6 +206,7 @@ impl Host {
         let inventory = self.peers.first().and_then(|p| p.inventory);
         Some(SavedGame::new(
             &self.server,
+            self.source.campaign(),
             &self.map,
             checksums,
             inventory,
@@ -230,7 +242,10 @@ impl Host {
         self.server.tick(TICK)?;
         self.pass_on_news();
         if let Some(exit) = self.server.exit().cloned() {
-            self.change_level(exit)?;
+            match exit {
+                Exit::End => self.is_over = true,
+                exit => self.change_level(exit)?,
+            }
         }
         if self.ticks.is_multiple_of(PING_INTERVAL) {
             self.look_at_connections();
@@ -338,6 +353,10 @@ impl Host {
                 // Already there after loading a saved game.
                 if self.server.has_player(ent) {
                     self.server.set_player_info(ent, &info);
+                    if let Some(fog) = self.server.fog(ent) {
+                        let fog = Event::Fog(fog, 0.0);
+                        self.peers[i].send(&ServerMessage::Event(fog));
+                    }
                 } else {
                     self.server
                         .add_player(ent, &info, peer.inventory.as_ref())?;
@@ -485,6 +504,7 @@ impl Host {
         let level = Level {
             number: self.level,
             host: host.unwrap_or_else(|| "a server".into()),
+            campaign: self.source.campaign().into(),
             map: self.map.clone(),
             checksum: self.map_checksum,
             mode: self.settings.mode,

@@ -11,6 +11,7 @@ struct Vertex {
     @location(6) row_x: vec4f,
     @location(7) row_y: vec4f,
     @location(8) row_z: vec4f,
+    @location(9) opacity: f32,
 }
 
 struct Fragment {
@@ -34,7 +35,7 @@ fn vertex(v: Vertex) -> Fragment {
     out.texel = v.texel;
     out.light = v.light;
     out.light_step = v.light_step;
-    out.alpha = v.alpha;
+    out.alpha = v.alpha * v.opacity;
     out.styles = v.styles;
     return out;
 }
@@ -105,17 +106,32 @@ fn shadow_at(position: vec3f) -> f32 {
     return sum / weights * DARKNESS * (1.0 - smoothstep(0.8, 0.98, edge));
 }
 
-@fragment
-fn wall(in: Fragment) -> @location(0) vec4f {
-    let color = sharp_sample(in.texel);
+fn lit_wall(in: Fragment, color: vec3f, glow: f32) -> vec3f {
     var light = light_at(in);
     let normal = normalize(cross(dpdy(in.position), dpdx(in.position)));
     if frame.modern_light != 0u && abs(normal.z) > 0.5 && in.position.z < frame.position.z {
         light *= 1.0 - shadow_at(in.position);
     }
     light = min(light + moving_light_at(in.position), vec3f(2.0));
-    let lit = color.rgb * mix(light, vec3f(1.0), color.a);
-    return vec4f(finish(lit, in.position), 1.0);
+    return finish(color * mix(light, vec3f(1.0), glow), in.position);
+}
+
+@fragment
+fn wall(in: Fragment) -> @location(0) vec4f {
+    let color = sharp_sample(in.texel);
+    return vec4f(lit_wall(in, color.rgb, color.a), in.alpha);
+}
+
+/// Here, the alpha of the texture says where the holes are.
+@fragment
+fn fence(in: Fragment) -> @location(0) vec4f {
+    let color = sharp_sample(in.texel);
+    let edge = max(fwidth(color.a), 1e-4);
+    let solid = clamp((color.a - 0.5) / edge + 0.5, 0.0, 1.0);
+    if solid == 0.0 {
+        discard;
+    }
+    return vec4f(lit_wall(in, color.rgb, 0.0), solid * in.alpha);
 }
 
 @fragment
@@ -133,5 +149,30 @@ fn sky(in: Fragment) -> @location(0) vec4f {
     let back = textureSampleLevel(base, wall_sampler, (at + frame.time * 8.0) / 128.0, 0.0);
     let front = textureSampleLevel(clouds, wall_sampler, (at + frame.time * 16.0) / 128.0, 0.0);
     let color = mix(back.rgb, front.rgb, front.a);
+    return vec4f(brighten(mix(color, frame.fog_color.rgb, frame.sky_fog)), 1.0);
+}
+
+/// Six pictures around the viewer, stored as two rows of three with a border.
+@fragment
+fn sky_box(in: Fragment) -> @location(0) vec4f {
+    let d = in.position - frame.position;
+    let size = abs(d);
+    var side: u32;
+    var at: vec2f;
+    if size.x >= size.y && size.x >= size.z {
+        side = select(1u, 0u, d.x > 0.0);
+        at = vec2f(-sign(d.x) * d.y, d.z) / size.x;
+    } else if size.y >= size.z {
+        side = select(3u, 2u, d.y > 0.0);
+        at = vec2f(sign(d.y) * d.x, d.z) / size.y;
+    } else {
+        side = select(5u, 4u, d.z > 0.0);
+        at = vec2f(-d.y, -sign(d.z) * d.x) / size.z;
+    }
+    let whole = vec2f(textureDimensions(base));
+    let cell = whole / vec2f(3.0, 2.0);
+    let corner = vec2f(f32(side % 3u), f32(side / 3u)) * cell + 1.0;
+    let texel = corner + (vec2f(at.x, -at.y) * 0.5 + 0.5) * (cell - 2.0);
+    let color = textureSampleLevel(base, wall_sampler, texel / whole, 0.0).rgb;
     return vec4f(brighten(mix(color, frame.fog_color.rgb, frame.sky_fog)), 1.0);
 }

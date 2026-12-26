@@ -90,27 +90,25 @@ impl Package {
     }
 }
 
-/// The game's virtual file system: loose files first, then paks from the
-/// highest number down. Or everything from one archive.
-pub struct GameFiles {
+/// A game directory: loose files first, then paks from the highest number down.
+/// Or everything from one archive.
+struct Layer {
     /// Where loose files lie.
     dir: Option<PathBuf>,
     packages: Vec<Package>,
 }
 
-impl GameFiles {
-    /// Opens a game directory such as `id1`, or an archive.
-    pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
-        let dir = path.into();
-        if dir.is_file() {
+impl Layer {
+    fn open(path: &Path) -> Result<Self> {
+        if path.is_file() {
             return Ok(Self {
                 dir: None,
-                packages: vec![Package::Archive(Archive::open(&dir)?)],
+                packages: vec![Package::Archive(Archive::open(path)?)],
             });
         }
         // Installations differ in case: pak0.pak, PAK0.PAK.
         let mut numbered = Vec::new();
-        for entry in fs::read_dir(&dir)? {
+        for entry in fs::read_dir(path)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             let number = name
@@ -127,9 +125,48 @@ impl GameFiles {
             .map(|(_, path)| Pak::open(path).map(Package::Pak))
             .collect::<Result<_>>()?;
         Ok(Self {
-            dir: Some(dir),
+            dir: Some(path.into()),
             packages,
         })
+    }
+
+    fn read(&self, name: &str) -> Option<Result<Vec<u8>>> {
+        if let Some(dir) = &self.dir {
+            match fs::read(dir.join(name)) {
+                Ok(data) => return Some(Ok(data)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Some(Err(e.into())),
+            }
+        }
+        self.packages.iter().find_map(|package| package.read(name))
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        let is_loose = self.dir.as_ref().is_some_and(|d| d.join(name).is_file());
+        is_loose || self.packages.iter().any(|p| p.contains(name))
+    }
+}
+
+/// The game's virtual file system.
+pub struct GameFiles {
+    /// An expansion comes before the game that it needs.
+    layers: Vec<Layer>,
+}
+
+impl GameFiles {
+    /// Opens a game directory such as `id1`, or an archive.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let layer = Layer::open(path.as_ref())?;
+        Ok(Self {
+            layers: vec![layer],
+        })
+    }
+
+    /// Adds the game that an expansion was made for. Its files are used where
+    /// the expansion has none.
+    pub fn based_on(mut self, base: Self) -> Self {
+        self.layers.extend(base.layers);
+        self
     }
 
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
@@ -140,28 +177,20 @@ impl GameFiles {
         if !stays_inside {
             return Err(Error::NotFound(name));
         }
-        if let Some(dir) = &self.dir {
-            match fs::read(dir.join(&name)) {
-                Ok(data) => return Ok(data),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        self.packages
-            .iter()
-            .find_map(|package| package.read(&name))
-            .unwrap_or(Err(Error::NotFound(name)))
+        let mut layers = self.layers.iter();
+        let found = layers.find_map(|layer| layer.read(&name));
+        found.unwrap_or(Err(Error::NotFound(name)))
     }
 
     pub fn contains(&self, name: &str) -> bool {
         let name = name.to_ascii_lowercase();
-        let is_loose = self.dir.as_ref().is_some_and(|d| d.join(&name).is_file());
-        is_loose || self.packages.iter().any(|p| p.contains(&name))
+        self.layers.iter().any(|layer| layer.contains(&name))
     }
 
     /// Sorted names of all packed files.
     pub fn packed_names(&self) -> Vec<&str> {
-        let mut names: Vec<_> = self.packages.iter().flat_map(Package::names).collect();
+        let packages = self.layers.iter().flat_map(|layer| &layer.packages);
+        let mut names: Vec<_> = packages.flat_map(Package::names).collect();
         names.sort_unstable();
         names.dedup();
         names
@@ -170,7 +199,7 @@ impl GameFiles {
     /// Sorted names of all files, packed or loose.
     pub fn names(&self) -> Result<Vec<String>> {
         let mut names: Vec<_> = self.packed_names().into_iter().map(String::from).collect();
-        if let Some(dir) = &self.dir {
+        for dir in self.layers.iter().filter_map(|layer| layer.dir.as_ref()) {
             add_loose_names(dir, "", &mut names)?;
         }
         names.sort_unstable();

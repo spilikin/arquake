@@ -457,6 +457,7 @@ impl Effects {
             skin: 0,
             colors: None,
             in_hand: false,
+            opacity: 1.0,
         };
         let fireballs = self.fireballs.iter();
         let mut entities: Vec<Entity> = fireballs

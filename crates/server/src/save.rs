@@ -13,7 +13,9 @@ use crate::monsters::Sight;
 use crate::player::Player;
 use crate::{Inventory, Mode, Model, Result, Server, Settings, Texts};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// Lacked everything after `state`.
+const OLD_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedGame {
@@ -28,6 +30,11 @@ pub struct SavedGame {
     pub(crate) inventory: Option<Inventory>,
     pub(crate) server_flags: f32,
     state: Vec<u8>,
+    /// See [`protocol::Level::campaign`].
+    pub campaign: String,
+    /// Name of the level for people. Empty in old files.
+    pub title: String,
+    fog: Option<[f32; 4]>,
 }
 
 wire_struct!(SavedGame {
@@ -40,6 +47,9 @@ wire_struct!(SavedGame {
     inventory,
     server_flags,
     state,
+    campaign,
+    title,
+    fog,
 });
 
 impl SavedGame {
@@ -48,15 +58,21 @@ impl SavedGame {
     }
 
     pub fn from_file(data: &[u8]) -> Result<Self> {
-        let mut start = data;
-        if u32::get(&mut start) != Ok(VERSION) {
-            return Err(Error::new("saved by another version of ARQuake"));
+        let mut data = data.to_vec();
+        match u32::get(&mut &data[..]) {
+            Ok(VERSION) => {}
+            Ok(OLD_VERSION) => {
+                [String::new(), String::new()].put(&mut data);
+                None::<[f32; 4]>.put(&mut data);
+            }
+            _ => return Err(Error::new("saved by another version of ARQuake")),
         }
-        Self::from_bytes(data).map_err(|_| Error::new("the saved game is damaged"))
+        Self::from_bytes(&data).map_err(|_| Error::new("the saved game is damaged"))
     }
 
     pub(crate) fn new(
         server: &Server,
+        campaign: &str,
         map: &str,
         [map_checksum, program_checksum]: [u32; 2],
         inventory: Option<Inventory>,
@@ -72,6 +88,9 @@ impl SavedGame {
             inventory,
             server_flags,
             state: State::of(server).to_bytes(),
+            campaign: campaign.into(),
+            title: server.texts.title(&server.map),
+            fog: server.fog(1),
         }
     }
 
@@ -86,6 +105,9 @@ impl SavedGame {
         let state = state.map_err(|_| Error::new("the saved game is damaged"))?;
         let mut server = Server::empty(progs, map, &self.map, settings, texts)?;
         state.apply(&mut server)?;
+        if let Some(player) = &mut server.players[0] {
+            player.fog = self.fog;
+        }
         Ok(server)
     }
 }

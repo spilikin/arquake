@@ -4,25 +4,28 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use internet::{Door, Invitation};
 use protocol::{ClientMessage, Mode};
-use render::{Camera, Frame, PictureData, Renderer};
+use render::{Camera, Fog, Frame, PictureData, Renderer};
 use server::{Host, SavedGame, Settings as Rules};
 use winit::keyboard::KeyCode;
 
 use crate::audio::Audio;
+use crate::campaign::{self, Campaigns};
 use crate::game::{Change, Game, Input};
-use crate::gamedata;
+use crate::gamedata::{self, Imported, Progress, Wanted};
 use crate::hud;
 use crate::library::Library;
-use crate::menu::{Context, HostChoice, Hosting, Menu, NUM_SLOTS, Request};
+use crate::menu::{Context, HostChoice, Hosting, Menu, NUM_SLOTS, Request, Slot};
 use crate::pictures::{CHAR, Canvas, Font};
 use crate::settings::{Action, Button, Settings, Storage};
 use crate::transport::Transport;
 use crate::update::Updater;
 
 const FIRST_MAP: &str = "start";
+const NO_OWN_DATA: &str = "this app has no Quake of its own, it runs from another folder";
 const QUICK_SAVE: &str = "quick";
 /// What the game code understands as "next weapon" and "previous weapon".
 const NEXT_WEAPON: u8 = 10;
@@ -31,6 +34,8 @@ const DEGREES_PER_COUNT: f32 = 0.022;
 const MAX_CHAT: usize = 100;
 
 pub struct Client {
+    campaigns: Rc<Campaigns>,
+    /// Of the campaign that was played last.
     library: Rc<Library>,
     audio: Rc<Audio>,
     pub settings: Settings,
@@ -43,17 +48,19 @@ pub struct Client {
     game: Option<Game>,
     menu: Option<Menu>,
     /// Descriptions of the saved games.
-    slots: Vec<Option<String>>,
+    slots: Vec<Option<Slot>>,
     /// The line that is being typed.
     chat: Option<String>,
     held: HashSet<Action>,
     time: f64,
     /// The renderer still has a level that is over.
     is_stale: bool,
-    /// The renderer still has the pictures of another copy of Quake.
+    /// The renderer still has the pictures of another campaign or copy of Quake.
     has_old_pictures: bool,
-    /// Somebody wants to choose another copy of Quake.
-    pub wants_data: bool,
+    /// Somebody wants to choose another copy of Quake or an expansion.
+    pub wants_data: Option<Wanted>,
+    /// Of the copying that is under way.
+    pub progress: Option<Arc<Progress>>,
     /// Nothing if this program is not an installed app.
     pub updater: Option<Updater>,
     pub is_over: bool,
@@ -63,6 +70,7 @@ pub struct Client {
 
 /// What has to be known to start a game.
 pub struct NewGame {
+    pub campaign: &'static str,
     pub map: String,
     pub rules: Rules,
     pub reach: Reach,
@@ -78,7 +86,7 @@ pub enum Reach {
 
 impl Client {
     pub fn new(
-        library: Rc<Library>,
+        campaigns: Rc<Campaigns>,
         audio: Rc<Audio>,
         storage: Storage,
         transport: Transport,
@@ -87,7 +95,8 @@ impl Client {
         audio.set_volume(settings.volume, settings.music);
         Self {
             menu: Some(Menu::new(&settings)),
-            library,
+            library: Rc::clone(&campaigns.main),
+            campaigns,
             audio,
             settings,
             storage,
@@ -101,7 +110,8 @@ impl Client {
             time: 0.0,
             is_stale: false,
             has_old_pictures: false,
-            wants_data: false,
+            wants_data: None,
+            progress: None,
             updater: None,
             is_over: false,
             wants_restart: false,
@@ -127,7 +137,8 @@ impl Client {
     }
 
     pub fn start(&mut self, new: &NewGame) -> Result<(), Box<dyn Error>> {
-        let source = self.library.source(new.rules.mode)?;
+        let source = self.campaigns.library(new.campaign)?;
+        let source = source.source(new.rules.mode)?;
         let mut host = Host::new(source, new.rules.clone(), &new.map)?;
         let mut door = None;
         if new.reach != Reach::Nobody {
@@ -143,9 +154,9 @@ impl Client {
     }
 
     fn play(&mut self, host: Host) {
-        let (library, audio) = (Rc::clone(&self.library), Rc::clone(&self.audio));
+        let (campaigns, audio) = (Rc::clone(&self.campaigns), Rc::clone(&self.audio));
         let info = self.settings.player.clone();
-        self.replace_game(Some(Game::host(library, audio, host, info)));
+        self.replace_game(Some(Game::host(campaigns, audio, host, info)));
     }
 
     pub fn join(&mut self, address: &str) -> Result<(), Box<dyn Error>> {
@@ -153,11 +164,11 @@ impl Client {
             .transport
             .connect(address)
             .map_err(|e| format!("{address}: {e}"))?;
-        let (library, audio) = (Rc::clone(&self.library), Rc::clone(&self.audio));
+        let (campaigns, audio) = (Rc::clone(&self.campaigns), Rc::clone(&self.audio));
         let info = self.settings.player.clone();
         self.settings.address = address.into();
         self.storage.save_settings(&self.settings);
-        self.replace_game(Some(Game::join(library, audio, link, info)));
+        self.replace_game(Some(Game::join(campaigns, audio, link, info)));
         Ok(())
     }
 
@@ -199,7 +210,8 @@ impl Client {
     fn load(&mut self, name: &str) -> Result<(), Box<dyn Error>> {
         let data = self.storage.read_game(name);
         let saved = SavedGame::from_file(&data.map_err(|_| "there is no saved game")?)?;
-        let host = Host::resume(self.library.source(Mode::Single)?, &saved)?;
+        let library = self.campaigns.library(&saved.campaign)?;
+        let host = Host::resume(library.source(Mode::Single)?, &saved)?;
         self.play(host);
         Ok(())
     }
@@ -278,10 +290,20 @@ impl Client {
         let describe = |i: usize| {
             let data = self.storage.read_game(&slot_name(i)).ok()?;
             let Ok(saved) = SavedGame::from_file(&data) else {
-                return Some("- unreadable -".into());
+                return Some(Slot {
+                    text: "- unreadable -".into(),
+                    campaign: String::new(),
+                });
             };
-            let map = self.library.load_map(&saved.map, None).ok();
-            let title = map.map_or_else(|| saved.map.clone(), |m| self.library.title(&m.bsp));
+            let title = match saved.title.is_empty() {
+                // Old files do not know it.
+                true => {
+                    let library = self.campaigns.library(&saved.campaign).ok()?;
+                    let map = library.load_map(&saved.map, None).ok();
+                    map.map_or_else(|| saved.map.clone(), |m| library.title(&m.bsp))
+                }
+                false => saved.title,
+            };
             let title: String = title
                 .lines()
                 .next()
@@ -290,7 +312,10 @@ impl Client {
                 .take(20)
                 .collect();
             let [killed, all] = saved.totals.monsters;
-            Some(format!("{title:20} {killed:3}/{all}"))
+            Some(Slot {
+                text: format!("{title:20} {killed:3}/{all}"),
+                campaign: campaign::title(&saved.campaign).into(),
+            })
         };
         self.slots = (0..NUM_SLOTS).map(describe).collect();
     }
@@ -339,14 +364,47 @@ impl Client {
         self.storage.game_data()
     }
 
-    /// Goes on with another copy of Quake.
-    pub fn change_library(&mut self, library: Library) {
-        self.replace_game(None);
-        self.library = Rc::new(library);
-        self.audio.set_library(Rc::clone(&self.library));
+    /// Goes on with what was imported.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn change_data(&mut self, campaigns: Campaigns, imported: Imported) {
+        let library = Rc::clone(&campaigns.main);
+        self.campaigns = Rc::new(campaigns);
         self.slots.clear();
-        self.has_old_pictures = true;
-        self.show_notice(&format!("Now playing {}.", self.library.edition));
+        match imported {
+            Imported::Quake => {
+                self.replace_game(None);
+                self.use_library(library);
+                let mut text = format!("Now playing {}.", self.library.edition);
+                for installed in &self.campaigns.expansions {
+                    text += &format!(" {} is there, too.", installed.expansion.title);
+                }
+                self.show_notice(&text);
+            }
+            Imported::Expansion(expansion) => {
+                self.leave_campaign(expansion.id);
+                let title = expansion.title;
+                self.show_notice(&match self.campaigns.library(expansion.id) {
+                    Ok(_) => format!("{title} is ready. Choose it when you start a new game."),
+                    Err(_) => format!("{title} needs the rerelease of Quake."),
+                });
+            }
+        }
+    }
+
+    fn use_library(&mut self, library: Rc<Library>) {
+        if !Rc::ptr_eq(&self.library, &library) {
+            self.library = library;
+            self.audio.set_library(&self.library);
+            self.has_old_pictures = true;
+        }
+    }
+
+    /// Lets go of an expansion that is about to change.
+    fn leave_campaign(&mut self, campaign: &str) {
+        if self.library.campaign == campaign {
+            self.replace_game(None);
+            self.use_library(Rc::clone(&self.campaigns.main));
+        }
     }
 
     pub fn show_notice(&mut self, text: &str) {
@@ -381,7 +439,7 @@ impl Client {
             return;
         };
         let mut context = Context {
-            library: &self.library,
+            campaigns: &self.campaigns,
             settings: &mut self.settings,
             slots: &self.slots,
             can_save,
@@ -413,9 +471,10 @@ impl Client {
                     self.menu = None;
                 }
             }
-            Request::NewGame => {
-                let is_registered = self.library.is_registered;
+            Request::NewGame(campaign) => {
+                let is_registered = self.campaigns.main.is_registered;
                 self.start(&NewGame {
+                    campaign,
                     map: FIRST_MAP.into(),
                     rules: Rules {
                         registered: is_registered,
@@ -432,6 +491,7 @@ impl Client {
             }
             Request::Join(address) => self.join(&address)?,
             Request::Host(HostChoice {
+                campaign,
                 mode,
                 map,
                 max_players,
@@ -444,14 +504,19 @@ impl Client {
                     max_players,
                     frag_limit,
                     time_limit,
-                    registered: self.library.is_registered,
+                    registered: self.campaigns.main.is_registered,
                     ..Rules::default()
                 };
                 let reach = match is_on_internet {
                     true => Reach::Internet,
                     false => Reach::LocalNetwork,
                 };
-                self.start(&NewGame { map, rules, reach })?;
+                self.start(&NewGame {
+                    campaign,
+                    map,
+                    rules,
+                    reach,
+                })?;
             }
             Request::Invite => {
                 self.invite()?;
@@ -485,18 +550,29 @@ impl Client {
                 self.audio
                     .set_volume(self.settings.volume, self.settings.music);
             }
-            Request::ChooseData if cfg!(target_os = "macos") => {
-                self.wants_data = true;
+            Request::ChooseData(wanted) if cfg!(target_os = "macos") => {
+                self.wants_data = Some(wanted);
                 if let Some(menu) = &mut self.menu {
-                    menu.notify("Choose a folder or a file in the\nwindow that opens. Copying it can\ntake a moment.");
+                    menu.notify("Choose a folder or a file in the\nwindow that opens.");
                 }
             }
-            Request::ChooseData => return Err("choose Quake with the option --basedir".into()),
+            Request::ChooseData(Wanted::Quake) => {
+                return Err("choose Quake with the option --basedir".into());
+            }
+            Request::ChooseData(Wanted::Expansion) => {
+                return Err("put the expansion into the folder of your Quake".into());
+            }
+            Request::RemoveExpansion(expansion) => {
+                if !gamedata::remove_expansion(&self.game_data()?, expansion)? {
+                    return Err(NO_OWN_DATA.into());
+                }
+                self.campaigns = Rc::new(self.campaigns.without(expansion));
+                self.leave_campaign(expansion.id);
+                self.show_notice(&format!("{} is removed.", expansion.title));
+            }
             Request::RemoveData => {
                 if !gamedata::remove(&self.game_data()?)? {
-                    return Err(
-                        "this app has no Quake of its own, it runs from another folder".into(),
-                    );
+                    return Err(NO_OWN_DATA.into());
                 }
                 self.is_over = true;
             }
@@ -630,10 +706,17 @@ impl Client {
             return;
         }
         let input = self.input();
-        if let Some(game) = &mut self.game
-            && let Err(e) = game.advance(frame_time, input)
-        {
-            self.fail(&*e);
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        if let Err(e) = game.advance(frame_time, input) {
+            return self.fail(&*e);
+        }
+        let is_over = game.host_mut().is_some_and(|host| host.is_over());
+        let library = Rc::clone(game.library());
+        self.use_library(library);
+        if is_over {
+            self.replace_game(None);
         }
     }
 
@@ -690,6 +773,11 @@ impl Client {
             },
             time: 0.0,
             light_styles: [1.0; render::NUM_LIGHT_STYLES],
+            fog: Fog {
+                density: 0.0,
+                color: [0.0; 3],
+                sky: 0.0,
+            },
             entities: Vec::new(),
             lights: Vec::new(),
             particles: Vec::new(),
@@ -703,6 +791,7 @@ impl Client {
             (Some(scene), Some(game)) => {
                 scene.tints.iter().for_each(|&tint| canvas.tint(tint));
                 frame.camera = scene.camera;
+                frame.fog = scene.fog;
                 frame.entities = scene.entities;
                 frame.lights = scene.lights;
                 frame.particles = scene.particles;
@@ -732,7 +821,7 @@ impl Client {
                 canvas.tint([0.0, 0.0, 0.0, 0.5]);
             }
             let context = Context {
-                library: &library,
+                campaigns: &self.campaigns,
                 settings: &mut self.settings,
                 slots: &self.slots,
                 can_save: false,
@@ -740,6 +829,9 @@ impl Client {
                 update: self.updater.as_ref().map(Updater::state),
             };
             menu.draw(&mut canvas, &context, self.time);
+            if let Some(text) = self.progress.as_ref().and_then(|p| p.text()) {
+                canvas.text_centered(&text, canvas.height - 2.0 * CHAR, Font::White);
+            }
         }
         frame.overlay = canvas.finish();
         frame
@@ -753,6 +845,9 @@ impl Client {
         let show_speed = self.settings.show_speed;
         hud::draw(canvas, &self.library, &status, show_scores, show_speed);
         if status.ending.is_none() {
+            if self.settings.show_crosshair {
+                hud::draw_crosshair(canvas);
+            }
             hud::draw_messages(canvas, &game.messages, game.clock());
         }
         if let Some(line) = &self.chat {
@@ -788,6 +883,7 @@ pub fn wrap(text: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::campaign::MAIN;
     use std::path::Path;
     use winit::keyboard::KeyCode::{ArrowDown, Enter, Escape, KeyR, KeyW};
 
@@ -801,12 +897,14 @@ mod tests {
         );
         let library = Rc::new(Library::open(&data.join("id1"), None).unwrap());
         let audio = Rc::new(Audio::silent(Rc::clone(&library)));
-        Client::new(library, audio, Storage::new(dir), Transport::isolated())
+        let campaigns = Rc::new(Campaigns::only(library));
+        Client::new(campaigns, audio, Storage::new(dir), Transport::isolated())
     }
 
     fn play(map: &str) -> Client {
         let mut client = client(None);
         let new = NewGame {
+            campaign: MAIN,
             map: map.into(),
             rules: Rules::default(),
             reach: Reach::Nobody,
@@ -895,6 +993,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("arquake-test-{}", std::process::id()));
         let mut client = client(Some(dir.clone()));
         let new = NewGame {
+            campaign: MAIN,
             map: "e1m1".into(),
             rules: Rules::default(),
             reach: Reach::Nobody,
@@ -954,6 +1053,7 @@ mod tests {
         let mut client = client(None);
         client
             .start(&NewGame {
+                campaign: MAIN,
                 map: "dm4".into(),
                 rules: Rules {
                     mode: Mode::Deathmatch,
@@ -977,6 +1077,7 @@ mod tests {
         // Another game takes the place of the first, although both are open.
         client
             .fulfil(Request::Host(HostChoice {
+                campaign: MAIN,
                 mode: Mode::Coop,
                 map: "e1m1".into(),
                 max_players: 2,
@@ -1026,12 +1127,13 @@ mod tests {
         for key in [KeyCode::ArrowUp, KeyCode::ArrowUp, Enter] {
             tap(&mut client, key);
         }
-        assert!(client.wants_data || !cfg!(target_os = "macos"));
+        assert!(client.wants_data == Some(Wanted::Quake) || !cfg!(target_os = "macos"));
         let data = std::env::var_os("ARQUAKE_DATA").map_or_else(
             || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata"),
             PathBuf::from,
         );
-        client.change_library(Library::open(&data.join("id1"), None).unwrap());
+        let library = Library::open(&data.join("id1"), None).unwrap();
+        client.change_data(Campaigns::only(Rc::new(library)), Imported::Quake);
         client.frame(FRAME, SIZE);
         tap(&mut client, Enter);
         tap(&mut client, Enter);
@@ -1046,6 +1148,66 @@ mod tests {
         let is_gone = !place.exists();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(client.is_over && is_gone);
+    }
+
+    /// Nothing if the expansion is not there.
+    fn client_with_expansion(dir: Option<PathBuf>) -> Option<Client> {
+        let data = std::env::var_os("ARQUAKE_DATA").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gamedata"),
+            PathBuf::from,
+        );
+        let dirs = (data.join("rerelease/id1"), data.join("id1"));
+        let campaigns = Campaigns::open(&dirs, &data).ok()?;
+        campaigns.expansions.first()?;
+        let audio = Rc::new(Audio::silent(Rc::clone(&campaigns.main)));
+        let storage = Storage::new(dir);
+        let campaigns = Rc::new(campaigns);
+        Some(Client::new(
+            campaigns,
+            audio,
+            storage,
+            Transport::isolated(),
+        ))
+    }
+
+    #[test]
+    #[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+    fn saved_games_return_to_their_campaign() {
+        let dir = std::env::temp_dir().join(format!("arquake-campaign-{}", std::process::id()));
+        let Some(mut client) = client_with_expansion(Some(dir.clone())) else {
+            return;
+        };
+        let playing = |client: &mut Client| {
+            run(client, 5, FRAME);
+            let campaign = client.library.campaign;
+            let (level, _) = client.game().unwrap().level().unwrap();
+            assert_eq!(level.campaign, campaign);
+            (campaign, level.map.clone())
+        };
+        for (key, campaign) in [(ArrowDown, "mg3"), (KeyCode::ShiftLeft, MAIN)] {
+            for key in [Enter, Enter, key, Enter] {
+                tap(&mut client, key);
+                client.frame(FRAME, SIZE);
+            }
+            assert_eq!(playing(&mut client), (campaign, "start".into()));
+            if campaign != MAIN {
+                client.save("slot1").unwrap();
+            }
+            client.replace_game(None);
+        }
+        client.describe_slots();
+        let slot = client.slots[0].as_ref().unwrap();
+        assert_eq!(slot.campaign, "Dawn of the Machine");
+        client.load("slot1").unwrap();
+        assert_eq!(playing(&mut client), ("mg3", "start".into()));
+
+        let expansion = client.campaigns.expansions[0].expansion;
+        client.campaigns = Rc::new(client.campaigns.without(expansion));
+        client.leave_campaign("mg3");
+        assert!(client.game().is_none() && client.library.campaign == MAIN);
+        let error = client.load("slot1").unwrap_err().to_string();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(error.contains("Dawn of the Machine"), "{error}");
     }
 
     #[test]

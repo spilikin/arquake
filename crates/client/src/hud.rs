@@ -54,6 +54,12 @@ pub fn draw(
     }
 }
 
+/// The plus sign of the font, like in QuakeWorld.
+pub fn draw_crosshair(canvas: &mut Canvas) {
+    let [x, y] = [canvas.width, canvas.height].map(|size| (size - CHAR) / 2.0);
+    canvas.glyph(b'+', x, y);
+}
+
 pub fn draw_messages(canvas: &mut Canvas, messages: &Messages, time: f64) {
     for (i, line) in messages.log(time).enumerate() {
         canvas.text(line, CHAR, i as f32 * CHAR + 2.0, Font::White);
@@ -84,6 +90,17 @@ fn draw_bar(canvas: &mut Canvas, status: &Status) {
             _ => "inv".into(),
         };
         canvas.picture(&format!("{prefix}_{name}"), left + i as f32 * 24.0, row);
+    }
+    // The bar has no place for the weapons of the expansions.
+    let extra = [
+        ("mjolnir", items::MJOLNIR, 0.0),
+        ("laser", items::LASER_CANNON, 144.0),
+    ];
+    for (name, item, x) in extra.into_iter().filter(|(_, item, _)| has(*item)) {
+        const PICTURE_HEIGHT: f32 = 26.0;
+        let is_active = player.active_weapon == item;
+        let name = format!("weapons/ui_h_weapon_{name}_{}", 1 + u8::from(is_active));
+        canvas.picture(&name, left + x, top - BAR_HEIGHT - PICTURE_HEIGHT);
     }
     for (i, &ammo) in player.ammo_stock.iter().enumerate() {
         for (j, digit) in format!("{:3}", ammo.clamp(0, 999)).bytes().enumerate() {

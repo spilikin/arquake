@@ -217,6 +217,17 @@ fn resuming_connects_to_the_saved_player() {
     assert_eq!(player.ammo_stock, before.ammo_stock);
     assert!((player.origin - before.origin).length() < 20.0);
 
+    // Version 1 ended before campaign, title and fog. None of the strings here
+    // needs more than one byte for its length.
+    let mut old = saved.to_file();
+    old.truncate(old.len() - (1 + 1 + saved.title.len() + 1));
+    old[0] = 1;
+    let old = SavedGame::from_file(&old).unwrap();
+    assert_eq!(
+        (old.map, old.campaign, old.title),
+        ("e1m1".into(), String::new(), String::new())
+    );
+
     let mut damaged = saved.to_file();
     let middle = damaged.len() / 2;
     damaged.truncate(middle);

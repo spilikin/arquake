@@ -3,6 +3,7 @@
 //! Colors are blended without gamma correction, like the original did. The
 //! textures and lightmaps were authored for that.
 
+mod fog;
 mod gpu;
 mod instance;
 mod lightmap;
@@ -16,9 +17,10 @@ mod sprite;
 mod textures;
 
 use bytemuck::{Pod, Zeroable};
-use formats::{Bsp, Md5, Mdl, Palette, Sprite};
+use formats::{Bsp, ColorImage, Md5, Mdl, Palette, Sprite};
 use pmove::{Vec3, angle_vectors};
 
+pub use fog::Fog;
 pub use gpu::Error;
 use gpu::{Gpu, Target};
 use instance::{Instance, InstanceBuffer};
@@ -35,6 +37,10 @@ pub const NUM_LIGHT_STYLES: usize = 64;
 /// Moving lights in one frame. The rest is left out.
 pub const MAX_LIGHTS: usize = 32;
 
+/// The surroundings of a map: right, left, back, front, up and down, all of the
+/// same size.
+pub type SkyBox = [ColorImage; 6];
+
 pub struct Camera {
     pub position: Vec3,
     /// Pitch, yaw and roll in degrees.
@@ -47,6 +53,7 @@ pub struct Frame {
     pub time: f64,
     /// Brightness per light style, 1 is normal.
     pub light_styles: [f32; NUM_LIGHT_STYLES],
+    pub fog: Fog,
     /// Everything besides the world itself.
     pub entities: Vec<Entity>,
     pub lights: Vec<Light>,
@@ -110,6 +117,8 @@ pub struct Entity {
     pub colors: Option<Colors>,
     /// The weapon that the player holds.
     pub in_hand: bool,
+    /// 1 is solid, less lets things behind shine through.
+    pub opacity: f32,
 }
 
 enum Mesh {
@@ -148,6 +157,7 @@ pub struct Renderer {
     target: Target,
     pipelines: Pipelines,
     model_pipeline: wgpu::RenderPipeline,
+    clear_model_pipeline: wgpu::RenderPipeline,
     instances: InstanceBuffer,
     map: Option<MapMesh>,
     models: Vec<Mesh>,
@@ -176,7 +186,13 @@ impl Renderer {
     fn new(gpu: Gpu, target: Target) -> Self {
         let pipelines = Pipelines::new(&gpu, target.format());
         Self {
-            model_pipeline: model::pipeline(&gpu, target.format(), &pipelines),
+            model_pipeline: model::pipeline(&gpu, target.format(), &pipelines, None),
+            clear_model_pipeline: model::pipeline(
+                &gpu,
+                target.format(),
+                &pipelines,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+            ),
             sprite_pipeline: sprite::pipeline(&gpu, target.format(), &pipelines),
             particles: ParticleLayer::new(&gpu, target.format(), &pipelines),
             instances: InstanceBuffer::new(&gpu, 256),
@@ -190,14 +206,16 @@ impl Renderer {
         }
     }
 
-    /// Replaces the map and all models. Models come with their names.
+    /// Replaces the map and all models. Models come with their names. Without a
+    /// sky box, clouds move over the sky.
     pub fn load_map(
         &mut self,
         bsp: &Bsp,
         palette: &Palette,
         models: &[(&str, Model)],
+        sky: Option<&SkyBox>,
     ) -> Result<(), Error> {
-        self.map = Some(MapMesh::new(&self.gpu, &self.pipelines, bsp, palette)?);
+        self.map = Some(MapMesh::new(&self.gpu, &self.pipelines, bsp, palette, sky)?);
         self.models = models
             .iter()
             .map(|(name, model)| self.mesh_of(name, model, palette))
@@ -222,7 +240,7 @@ impl Renderer {
             Model::None => Mesh::None,
             Model::Map(part) => Mesh::Map(*part),
             Model::Bsp(bsp) => {
-                let mut mesh = MapMesh::new(gpu, pipelines, bsp, palette)?;
+                let mut mesh = MapMesh::new(gpu, pipelines, bsp, palette, None)?;
                 mesh.show_all(&gpu.queue, bsp);
                 Mesh::Bsp(Box::new(mesh))
             }
@@ -298,7 +316,7 @@ impl Renderer {
     fn prepare(&mut self, bsp: &Bsp, frame: &Frame) {
         let queue = &self.gpu.queue;
         if let Some(map) = &mut self.map {
-            let uniforms = uniforms(frame, map, self.target.size());
+            let uniforms = uniforms(frame, self.target.size());
             map.prepare(queue, bsp, &frame.camera);
             map.set_uniforms(queue, &uniforms);
             self.pipelines.shadows.prepare(queue, uniforms.shadow_area);
@@ -326,7 +344,10 @@ impl Renderer {
                 // Map parts pitch the other way than models.
                 let mut angles = entity.angles;
                 angles[0] = -angles[0];
-                Instance::new(entity.origin, angles)
+                Instance {
+                    opacity: entity.opacity,
+                    ..Instance::new(entity.origin, angles)
+                }
             }
         }));
         self.instances.write(&self.gpu, &instances);
@@ -339,6 +360,7 @@ impl Renderer {
             if let Mesh::Mdl(mesh) = self.mesh(entity)
                 && mesh.has_shadow()
                 && !entity.in_hand
+                && entity.opacity == 1.0
             {
                 mesh.draw_shape(&mut pass, entity, instance, frame.time);
             }
@@ -347,9 +369,12 @@ impl Renderer {
 
     fn draw_scene(&self, pass: &mut wgpu::RenderPass, map: &MapMesh, frame: &Frame) {
         let time = frame.time;
-        let entities = || (1..).zip(&frame.entities);
-        for kind in [Kind::Wall, Kind::Sky, Kind::Liquid] {
-            pass.set_pipeline(self.pipelines.of(kind));
+        let entities = || {
+            let all = (1..).zip(&frame.entities);
+            all.filter(|(_, entity)| entity.opacity == 1.0)
+        };
+        for kind in [Kind::Wall, Kind::Fence, Kind::Sky, Kind::Liquid] {
+            pass.set_pipeline(self.pipelines.of(kind, map.has_sky_box));
             pass.set_vertex_buffer(1, self.instances.slice());
             map.bind(pass);
             map.draw(pass, 0, kind, 0, false, time);
@@ -383,6 +408,57 @@ impl Renderer {
                 self.particles.draw(pass);
             }
         }
+        self.draw_clear(pass, map, frame);
+    }
+
+    /// Entities that can be seen through, the farthest first.
+    fn draw_clear(&self, pass: &mut wgpu::RenderPass, map: &MapMesh, frame: &Frame) {
+        let time = frame.time;
+        let all = (1..).zip(&frame.entities);
+        let mut clear: Vec<_> = all
+            .filter(|(_, entity)| entity.opacity > 0.0 && entity.opacity < 1.0)
+            .map(|(instance, entity)| (self.distance(map, entity, frame), instance, entity))
+            .collect();
+        clear.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, instance, entity) in clear {
+            match self.mesh(entity) {
+                Mesh::Mdl(mesh) => {
+                    pass.set_pipeline(&self.clear_model_pipeline);
+                    map.bind(pass);
+                    pass.set_vertex_buffer(3, self.instances.slice());
+                    mesh.draw(pass, entity, instance, time);
+                }
+                Mesh::Map(part) => {
+                    for kind in [Kind::Wall, Kind::Fence, Kind::Liquid] {
+                        let Some(pipeline) = self.pipelines.clear(kind) else {
+                            continue;
+                        };
+                        pass.set_pipeline(pipeline);
+                        map.bind(pass);
+                        pass.set_vertex_buffer(1, self.instances.slice());
+                        map.draw(pass, *part, kind, instance, entity.frame != 0, time);
+                    }
+                }
+                Mesh::Bsp(mesh) => {
+                    if let Some(pipeline) = self.pipelines.clear(Kind::Wall) {
+                        pass.set_pipeline(pipeline);
+                        mesh.bind(pass);
+                        pass.set_vertex_buffer(1, self.instances.slice());
+                        mesh.draw(pass, 0, Kind::Wall, instance, false, time);
+                    }
+                }
+                Mesh::None | Mesh::Sprite(_) => {}
+            }
+        }
+    }
+
+    fn distance(&self, map: &MapMesh, entity: &Entity, frame: &Frame) -> f32 {
+        // Parts of the map keep their place in it, so their origin is zero.
+        let middle = match self.mesh(entity) {
+            Mesh::Map(part) => map.middle(*part),
+            _ => Vec3::ZERO,
+        };
+        (entity.origin + middle - frame.camera.position).length()
     }
 
     /// Blocks until the GPU has finished all submitted frames.
@@ -396,12 +472,12 @@ impl Renderer {
     }
 }
 
-fn uniforms(frame: &Frame, map: &MapMesh, size: [u32; 2]) -> Uniforms {
+fn uniforms(frame: &Frame, size: [u32; 2]) -> Uniforms {
     let (forward, right) = angle_vectors(frame.camera.angles);
     let up = right.cross(forward);
     let aspect = size[0] as f32 / size[1] as f32;
     let focal_length = 4.0 / 3.0 / (frame.fov.clamp(10.0, 170.0) / 2.0).to_radians().tan();
-    let fog = map.fog();
+    let fog = &frame.fog;
     let mut lights = [[0.0; 4]; MAX_LIGHTS];
     let mut light_colors = lights;
     for (i, light) in frame.lights.iter().take(MAX_LIGHTS).enumerate() {
@@ -413,9 +489,9 @@ fn uniforms(frame: &Frame, map: &MapMesh, size: [u32; 2]) -> Uniforms {
         position: frame.camera.position.0,
         time: frame.time as f32,
         forward: forward.0,
-        fog_density: fog.density,
+        fog_density: fog.density / 64.0,
         right: (right * (focal_length / aspect)).0,
-        sky_fog: fog.sky,
+        sky_fog: if fog.density > 0.0 { fog.sky } else { 0.0 },
         up: (up * focal_length).0,
         gamma: frame.gamma,
         fog_color: [fog.color[0], fog.color[1], fog.color[2], 1.0],

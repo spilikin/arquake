@@ -12,6 +12,7 @@
 #![allow(clippy::too_many_arguments)]
 
 mod builtins;
+mod console;
 mod effects;
 mod entity;
 mod host;
@@ -88,6 +89,8 @@ pub struct Output {
 pub enum Exit {
     Restart,
     Map(String),
+    /// The story is over.
+    End,
 }
 
 pub struct Server {
@@ -112,6 +115,7 @@ pub struct Server {
     exit: Option<Exit>,
     /// Game messages arrive in pieces, see `effects.rs`.
     message: effects::Message,
+    console: console::Console,
     time: f64,
     /// Length of the current step.
     frame_time: f64,

@@ -37,7 +37,7 @@ lookup_table!(Fields, field,
         teleport_time armorvalue waterlevel watertype ideal_yaw yaw_speed goalentity
         spawnflags owner effects items weapon ammo_shells ammo_nails ammo_rockets
         ammo_cells frags dmg_take dmg_save dmg_inflictor,
-    optional: gravity maxspeed punchangle);
+    optional: gravity maxspeed punchangle alpha);
 
 lookup_table!(Globals, global,
     needed:

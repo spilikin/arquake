@@ -34,6 +34,8 @@ pub(crate) struct Player {
     pub inventory: Inventory,
     pub old_buttons: u8,
     pub is_flying: bool,
+    /// Density and color, if they differ from those of the map.
+    pub fog: Option<[f32; 4]>,
     queue: VecDeque<UserCmd>,
     /// Time that the player's commands may still use up.
     credit: f64,
@@ -46,6 +48,7 @@ impl Player {
             inventory,
             old_buttons: 0,
             is_flying: false,
+            fog: None,
             queue: VecDeque::new(),
             credit: 0.0,
         }
@@ -140,6 +143,7 @@ impl Server {
     pub fn tick(&mut self, seconds: f64) -> Result<()> {
         self.frame_time = seconds;
         self.run_entities()?;
+        self.run_console();
         self.collect_news();
         Ok(())
     }

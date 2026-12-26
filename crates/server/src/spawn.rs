@@ -12,6 +12,7 @@ use pmove::Vec3;
 use progs::{Kind, Progs, Vm};
 
 use crate::builtins::leading_number;
+use crate::console::Console;
 use crate::effects::Message;
 use crate::entity::{movetype, solid};
 use crate::names::{Fields, Globals, self_global};
@@ -116,6 +117,7 @@ impl Server {
             is_running: false,
             exit: None,
             message: Message::default(),
+            console: Console::default(),
             time: 1.0,
             frame_time: SETTLING_TIME,
             tick: 0,

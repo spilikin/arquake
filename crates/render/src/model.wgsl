@@ -11,6 +11,7 @@ struct Vertex {
     @location(9) blend: f32,
     @location(10) light_direction: vec3f,
     @location(11) in_hand: f32,
+    @location(12) opacity: f32,
 }
 
 struct Fragment {
@@ -20,6 +21,7 @@ struct Fragment {
     @location(2) light: vec3f,
     @location(3) normal: vec3f,
     @location(4) @interpolate(flat) light_direction: vec3f,
+    @location(5) @interpolate(flat) opacity: f32,
 }
 
 @vertex
@@ -40,6 +42,7 @@ fn vertex(v: Vertex) -> Fragment {
     }
     out.position = position;
     out.texel = v.texel;
+    out.opacity = v.opacity;
     out.light = v.light * select(shade, 1.0, frame.modern_light != 0u);
 
     // The box around the model stretches the matrix.
@@ -133,5 +136,5 @@ fn fragment(in: Fragment) -> @location(0) vec4f {
         highlight = modern[1] * (1.0 - color.a);
     }
     let lit = color.rgb * mix(light, vec3f(1.0), color.a) + highlight;
-    return vec4f(finish(lit, in.position), 1.0);
+    return vec4f(finish(lit, in.position), in.opacity);
 }

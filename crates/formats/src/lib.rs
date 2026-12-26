@@ -18,6 +18,7 @@ mod picture;
 mod reader;
 mod sound;
 pub mod sprite;
+mod tga;
 mod wad;
 
 pub use archive::{in_parallel, write_archive};
@@ -30,4 +31,5 @@ pub use palette::Palette;
 pub use picture::Picture;
 pub use sound::Sound;
 pub use sprite::Sprite;
+pub use tga::ColorImage;
 pub use wad::wad_lumps;

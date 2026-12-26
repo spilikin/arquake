@@ -10,7 +10,9 @@ use crate::{Dialect, Ent, Server};
 const ONE_PLAYER: i32 = 1;
 
 /// Kinds of messages.
+const STATISTIC: i32 = 3;
 const TEMPORARY_ENTITY: i32 = 23;
+const CENTER: i32 = 26;
 const INTERMISSION: i32 = 30;
 const FINALE: i32 = 31;
 const TRACK: i32 = 32;
@@ -18,6 +20,7 @@ const TRACK: i32 = 32;
 const SMALL_KICK_OR_CUTSCENE: i32 = 34;
 const BIG_KICK: i32 = 35;
 const MUZZLE_FLASH: i32 = 39;
+const ACHIEVEMENT: i32 = 52;
 
 #[derive(Clone, Debug)]
 enum Value {
@@ -77,6 +80,17 @@ fn try_parse(mut values: Values, dialect: Dialect) -> Option<Parsed> {
     let kind = values.number()? as i32;
     let is_quake = dialect == Dialect::Quake;
     Some(match kind {
+        // Of no use here, but their values must not be taken for messages.
+        STATISTIC if is_quake => {
+            values.byte()?;
+            values.number()?;
+            Parsed::Nothing
+        }
+        ACHIEVEMENT if is_quake => {
+            values.text()?;
+            Parsed::Nothing
+        }
+        CENTER if is_quake => Parsed::Event(Event::Center(values.text()?)),
         TEMPORARY_ENTITY => return temporary_entity(values, is_quake),
         INTERMISSION if is_quake => Parsed::Event(Event::Intermission(None)),
         INTERMISSION => {
@@ -218,6 +232,10 @@ mod tests {
         let mut numbers = vec![27.0, 23.0, 6.0, 40.0];
         numbers.extend([0.0; 6]);
         let beam = Effect::Beam(Beam::Thunderbolt, 40, Vec3::ZERO, Vec3::ZERO);
+        assert_eq!(write(Dialect::Quake, &numbers), [beam]);
+        // Setting a counter to 23, which is also the number of a message.
+        numbers[0] = 23.0;
+        numbers.splice(0..0, [3.0, 12.0]);
         assert_eq!(write(Dialect::Quake, &numbers), [beam]);
     }
 }

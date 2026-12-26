@@ -5,6 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use formats::Palette;
 use formats::bsp::{Bsp, Face};
 use formats::entities::Entity;
+use pmove::Vec3;
 use wgpu::util::DeviceExt;
 
 use crate::gpu::{Gpu, depth_test, multisample};
@@ -12,7 +13,7 @@ use crate::instance::Instance;
 use crate::lightmap::LightAtlas;
 use crate::shadow::ShadowMap;
 use crate::textures::Image;
-use crate::{Camera, Error, Uniforms};
+use crate::{Camera, Error, SkyBox, Uniforms};
 
 const NO_STYLE: u8 = 255;
 /// Texture animation runs at five frames per second.
@@ -33,12 +34,21 @@ struct Vertex {
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Float32, 4 => Float32, 5 => Uint8x4
 ];
-pub(crate) const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
+pub(crate) const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = {
+    let [x, y, z] = wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
+    let opacity = wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32,
+        offset: std::mem::offset_of!(Instance, opacity) as u64,
+        shader_location: 9,
+    };
+    [x, y, z, opacity]
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Wall,
+    /// With holes, like a grate.
+    Fence,
     Sky,
     /// Has to come last, because it blends with what is behind.
     Liquid,
@@ -48,6 +58,8 @@ impl Kind {
     fn of(texture: &str) -> Self {
         if texture.starts_with('*') {
             Self::Liquid
+        } else if texture.starts_with('{') {
+            Self::Fence
         } else if texture.starts_with("sky") {
             Self::Sky
         } else {
@@ -62,7 +74,12 @@ pub(crate) struct Pipelines {
     layout: wgpu::PipelineLayout,
     pub shadows: ShadowMap,
     wall: wgpu::RenderPipeline,
+    fence: wgpu::RenderPipeline,
+    /// For parts of the map that can be seen through.
+    clear_wall: wgpu::RenderPipeline,
+    clear_fence: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
+    sky_box: wgpu::RenderPipeline,
     liquid: wgpu::RenderPipeline,
 }
 
@@ -118,7 +135,7 @@ impl Pipelines {
             bind_group_layouts: &[Some(&frame_layout), Some(&texture_layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry_point: &str, blend| {
+        let pipeline = |entry_point: &str, blend, multisample| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry_point),
                 layout: Some(&layout),
@@ -145,7 +162,7 @@ impl Pipelines {
                     ..Default::default()
                 },
                 depth_stencil: Some(depth_test()),
-                multisample: multisample(),
+                multisample,
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(entry_point),
@@ -160,13 +177,20 @@ impl Pipelines {
                 cache: None,
             })
         };
-        let wall = pipeline("wall", None);
-        let sky = pipeline("sky", None);
-        let liquid = pipeline("liquid", Some(wgpu::BlendState::ALPHA_BLENDING));
+        // Smooths the edges of holes.
+        let by_coverage = wgpu::MultisampleState {
+            alpha_to_coverage_enabled: true,
+            ..multisample()
+        };
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
         Self {
-            wall,
-            sky,
-            liquid,
+            wall: pipeline("wall", None, multisample()),
+            fence: pipeline("fence", None, by_coverage),
+            clear_wall: pipeline("wall", blend, multisample()),
+            clear_fence: pipeline("fence", blend, multisample()),
+            sky: pipeline("sky", None, multisample()),
+            sky_box: pipeline("sky_box", None, multisample()),
+            liquid: pipeline("liquid", blend, multisample()),
             frame_layout,
             texture_layout,
             layout,
@@ -178,11 +202,23 @@ impl Pipelines {
         &self.layout
     }
 
-    pub fn of(&self, kind: Kind) -> &wgpu::RenderPipeline {
+    pub fn of(&self, kind: Kind, has_sky_box: bool) -> &wgpu::RenderPipeline {
         match kind {
             Kind::Wall => &self.wall,
+            Kind::Fence => &self.fence,
+            Kind::Sky if has_sky_box => &self.sky_box,
             Kind::Sky => &self.sky,
             Kind::Liquid => &self.liquid,
+        }
+    }
+
+    /// For things that can be seen through.
+    pub fn clear(&self, kind: Kind) -> Option<&wgpu::RenderPipeline> {
+        match kind {
+            Kind::Wall => Some(&self.clear_wall),
+            Kind::Fence => Some(&self.clear_fence),
+            Kind::Liquid => Some(&self.liquid),
+            Kind::Sky => None,
         }
     }
 
@@ -197,40 +233,6 @@ impl Pipelines {
             layout: &self.texture_layout,
             entries: &entries,
         })
-    }
-}
-
-pub(crate) struct Fog {
-    pub color: [f32; 3],
-    pub density: f32,
-    pub sky: f32,
-}
-
-impl Fog {
-    /// `"fog" "density red green blue"`, as other engines read it.
-    fn new(world: &Entity) -> Self {
-        let mut values = world
-            .get("fog")
-            .or(world.get("_fog"))
-            .unwrap_or("")
-            .split_whitespace()
-            .map(|n| n.parse::<f32>().unwrap_or(0.0));
-        let density = values.next().unwrap_or(0.0).max(0.0);
-        let color = std::array::from_fn(|_| values.next().unwrap_or(0.3));
-        let sky = if density > 0.0 {
-            world
-                .number("skyfog")
-                .or(world.number("_skyfog"))
-                .unwrap_or(0.5)
-                .clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        Self {
-            color,
-            density: density / 64.0,
-            sky,
-        }
     }
 }
 
@@ -258,8 +260,10 @@ pub(crate) struct MapMesh {
     surfaces: Vec<Vec<Surface>>,
     /// First vertex per face, unless the face is invisible.
     faces: Vec<Option<u32>>,
+    /// Middle of each part.
+    middles: Vec<Vec3>,
     leaf: Option<usize>,
-    fog: Fog,
+    pub has_sky_box: bool,
 }
 
 impl MapMesh {
@@ -268,6 +272,7 @@ impl MapMesh {
         pipelines: &Pipelines,
         bsp: &Bsp,
         palette: &Palette,
+        sky: Option<&SkyBox>,
     ) -> Result<Self, Error> {
         let world = bsp.entities.first().cloned().unwrap_or_default();
         let atlas = LightAtlas::new(bsp)?;
@@ -366,18 +371,25 @@ impl MapMesh {
             ],
         });
 
+        let sky_box = sky.map(|sides| Image::sky_box(sides).upload(gpu, false));
         let texture_groups = bsp
             .textures
             .iter()
             .map(|texture| {
+                let kind = texture.as_ref().map(|t| Kind::of(&t.name));
                 let views = match texture {
-                    Some(t) if Kind::of(&t.name) == Kind::Sky => {
+                    Some(_) if let (Some(Kind::Sky), Some(view)) = (kind, &sky_box) => {
+                        [view.clone(), view.clone()]
+                    }
+                    Some(t) if kind == Some(Kind::Sky) => {
                         Image::sky(t, palette).map(|layer| layer.upload(gpu, false))
                     }
                     texture => {
-                        let image = texture
-                            .as_ref()
-                            .map_or_else(Image::missing, |t| Image::wall(t, palette));
+                        let image = match texture {
+                            Some(t) if kind == Some(Kind::Fence) => Image::fence(t, palette),
+                            Some(t) => Image::wall(t, palette),
+                            None => Image::missing(),
+                        };
                         let view = image.upload(gpu, true);
                         [view.clone(), view]
                     }
@@ -396,13 +408,18 @@ impl MapMesh {
             animations: animations(bsp),
             surfaces,
             faces,
+            middles: bsp
+                .models
+                .iter()
+                .map(|model| (Vec3(model.mins) + Vec3(model.maxs)) * 0.5)
+                .collect(),
             leaf: None,
-            fog: Fog::new(&world),
+            has_sky_box: sky_box.is_some(),
         })
     }
 
-    pub fn fog(&self) -> &Fog {
-        &self.fog
+    pub fn middle(&self, part: usize) -> Vec3 {
+        self.middles.get(part).copied().unwrap_or(Vec3::ZERO)
     }
 
     pub fn set_uniforms(&self, queue: &wgpu::Queue, uniforms: &Uniforms) {

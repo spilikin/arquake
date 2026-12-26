@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod campaign;
 mod client;
 mod effects;
 mod entities;
@@ -36,6 +37,7 @@ use render::Renderer;
 use server::Host;
 
 use audio::Audio;
+use campaign::Campaigns;
 use client::{Client, NewGame, Reach};
 use library::Library;
 use options::Options;
@@ -78,16 +80,23 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         && let Some(own_data) = own_data
     {
         // Only the app's own folder may be replaced, whatever lies here.
-        if !macos::choose_game(&own_data).map_err(|e| e as Box<dyn Error>)? {
+        if !macos::choose_first_game(&own_data).map_err(|e| e as Box<dyn Error>)? {
             return Ok(());
         }
         basedir = own_data;
     }
-    let (dir, other_dir) = options.game_dirs(&basedir);
+    let dirs = options.game_dirs(&basedir);
     if let Some(target) = &options.pack {
+        let dir = match options.expansion {
+            Some(expansion) => expansion
+                .place_in(&basedir)
+                .ok_or_else(|| format!("no {} in {}", expansion.title, basedir.display()))?,
+            None => dirs.0,
+        };
         return pack::pack(&dir, target);
     }
-    let library = Rc::new(Library::open(&dir, Some(&other_dir))?);
+    let campaigns = Rc::new(Campaigns::open(&dirs, &basedir)?);
+    let library = campaigns.library(options.campaign())?;
     let is_measured = options.benchmark || options.screenshot.is_some();
     let audio = Rc::new(if options.silent || options.dedicated || is_measured {
         Audio::silent(Rc::clone(&library))
@@ -102,12 +111,13 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     if options.dedicated {
         return serve(&library, options, &transport);
     }
-    let mut client = Client::new(Rc::clone(&library), audio, storage, transport);
+    let mut client = Client::new(campaigns, audio, storage, transport);
     client.settings.modern_light &= !options.classic_light;
     if let Some(address) = &options.join {
         client.join(address)?;
     } else if let Some(map) = options.map() {
         client.start(&NewGame {
+            campaign: options.campaign(),
             map,
             rules: options.rules(library.is_registered),
             reach: match (options.host, options.local) {

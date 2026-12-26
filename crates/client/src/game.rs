@@ -11,11 +11,12 @@ use protocol::{
     ClientMessage, Connection, Effect, EntityState, Event, Level, Link, Mode, PlayerInfo,
     PlayerView, Snapshot, TICK, TICK_MSEC, Totals, Update, items, memory,
 };
-use render::{Camera, Colors, Entity, Light, Particle};
+use render::{Camera, Colors, Entity, Fog, Light, Particle};
 use server::Host;
 use sound::Listener;
 
 use crate::audio::{Audio, OwnSound};
+use crate::campaign::Campaigns;
 use crate::effects::Effects;
 use crate::entities::Entities;
 use crate::library::{LEVEL_MODELS, Library};
@@ -62,6 +63,8 @@ pub enum Change {
 }
 
 pub struct Game {
+    campaigns: Rc<Campaigns>,
+    /// Of the campaign that is played.
     library: Rc<Library>,
     audio: Rc<Audio>,
     /// If the game runs on this computer.
@@ -76,6 +79,26 @@ pub struct Game {
     pub messages: Messages,
     angles: Vec3,
     impulse: u8,
+}
+
+/// Fog that turns into another.
+struct FogChange {
+    from: Fog,
+    goal: Fog,
+    /// Time when it began.
+    start: f64,
+    seconds: f64,
+}
+
+impl FogChange {
+    fn at(&self, time: f64) -> Fog {
+        let elapsed = time - self.start;
+        if elapsed >= self.seconds {
+            return self.goal;
+        }
+        self.from
+            .blend(self.goal, (elapsed / self.seconds).max(0.0) as f32)
+    }
 }
 
 /// The current level.
@@ -104,6 +127,7 @@ struct Play {
     effects: Effects,
     view: View,
     ending: Option<Ending>,
+    fog: FogChange,
     /// When each item was picked up.
     item_times: [f64; NUM_ITEMS],
     hurt_at: f64,
@@ -125,6 +149,7 @@ pub struct Scene {
     pub particles: Vec<Particle>,
     /// Colors over the whole screen, with their opacity.
     pub tints: Vec<[f32; 4]>,
+    pub fog: Fog,
 }
 
 /// How far away a player is.
@@ -161,31 +186,37 @@ pub struct Status<'a> {
 
 impl Game {
     /// A game on this computer. Others can join if the host listens.
-    pub fn host(library: Rc<Library>, audio: Rc<Audio>, mut host: Host, info: PlayerInfo) -> Self {
+    pub fn host(
+        campaigns: Rc<Campaigns>,
+        audio: Rc<Audio>,
+        mut host: Host,
+        info: PlayerInfo,
+    ) -> Self {
         let (own, other) = memory::pair();
         host.connect(Box::new(other));
-        Self::new(library, audio, Some(host), Box::new(own), info)
+        Self::new(campaigns, audio, Some(host), Box::new(own), info)
     }
 
     /// Joins a game on another computer.
     pub fn join(
-        library: Rc<Library>,
+        campaigns: Rc<Campaigns>,
         audio: Rc<Audio>,
         link: Box<dyn Link>,
         info: PlayerInfo,
     ) -> Self {
-        Self::new(library, audio, None, link, info)
+        Self::new(campaigns, audio, None, link, info)
     }
 
     fn new(
-        library: Rc<Library>,
+        campaigns: Rc<Campaigns>,
         audio: Rc<Audio>,
         host: Option<Host>,
         link: Box<dyn Link>,
         info: PlayerInfo,
     ) -> Self {
         Self {
-            library,
+            library: Rc::clone(&campaigns.main),
+            campaigns,
             audio,
             host,
             connection: Connection::new(link, info, 0.0),
@@ -197,6 +228,10 @@ impl Game {
             angles: Vec3::ZERO,
             impulse: 0,
         }
+    }
+
+    pub fn library(&self) -> &Rc<Library> {
+        &self.library
     }
 
     /// The level and its map, once there is something to see.
@@ -318,7 +353,11 @@ impl Game {
     }
 
     fn enter(&mut self, level: Level) -> Result<(), Box<dyn Error>> {
+        if level.campaign != self.library.campaign {
+            self.library = self.campaigns.library(&level.campaign)?;
+        }
         let loaded = self.library.load_map(&level.map, Some(level.checksum))?;
+        self.audio.set_library(&self.library);
         self.audio.load(&level.sounds, &level.ambients);
         // Map makers name the track by its number.
         let world = loaded.bsp.entities.first();
@@ -449,6 +488,12 @@ impl Play {
             effects: Effects::default(),
             view: View::default(),
             ending: None,
+            fog: FogChange {
+                from: Fog::of(&map),
+                goal: Fog::of(&map),
+                start: 0.0,
+                seconds: 0.0,
+            },
             item_times: [f64::NEG_INFINITY; NUM_ITEMS],
             hurt_at: f64::NEG_INFINITY,
             level,
@@ -555,6 +600,19 @@ impl Play {
             | Event::Turn(_)
             | Event::Track(_)
             | Event::Chat(_) => {}
+            Event::Fog([density, red, green, blue], seconds) => {
+                let goal = Fog {
+                    density: density.max(0.0),
+                    color: [red, green, blue].map(|c| c.clamp(0.0, 1.0)),
+                    sky: self.fog.goal.sky,
+                };
+                self.fog = FogChange {
+                    from: self.fog.at(self.shown),
+                    goal,
+                    start: self.shown,
+                    seconds: f64::from(seconds.max(0.0)),
+                };
+            }
         }
     }
 
@@ -646,6 +704,7 @@ impl Play {
             lights: self.effects.lights(),
             particles: self.effects.particles(library.palette()),
             tints,
+            fog: self.fog.at(self.shown),
         }
     }
 
@@ -764,6 +823,7 @@ impl Play {
             skin: 0,
             colors: None,
             in_hand: true,
+            opacity: 1.0,
         })
     }
 }
@@ -814,7 +874,12 @@ mod tests {
         let (a, b) = memory::pair();
         host.connect(Box::new(BadLink::new(a, loss, delay, 1)));
         let link = Box::new(BadLink::new(b, loss, delay, 2));
-        let mut game = Game::join(library, audio, link, PlayerInfo::default());
+        let mut game = Game::join(
+            Rc::new(Campaigns::only(library)),
+            audio,
+            link,
+            PlayerInfo::default(),
+        );
         let mut step = |input: Input| {
             host.tick().unwrap();
             game.advance(TICK, input).unwrap();

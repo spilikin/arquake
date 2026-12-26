@@ -16,6 +16,7 @@ pub(crate) struct Instance {
     pub light_direction: [f32; 3],
     /// 1 for the weapon that the player holds.
     pub in_hand: f32,
+    pub opacity: f32,
 }
 
 impl Instance {
@@ -33,6 +34,7 @@ impl Instance {
             blend: 0.0,
             light_direction: [0.0; 3],
             in_hand: 0.0,
+            opacity: 1.0,
         }
     }
 

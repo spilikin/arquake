@@ -1,8 +1,9 @@
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
@@ -11,11 +12,11 @@ use objc2_app_kit::{
     NSApplication, NSApplicationWillFinishLaunchingNotification, NSImage, NSMenuItem,
 };
 use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSData, NSNotification, NSNotificationCenter,
-    NSString,
+    NSAppleEventDescriptor, NSAppleEventManager, NSData, NSFileManager, NSNotification,
+    NSNotificationCenter, NSString, NSURL,
 };
 
-use crate::gamedata::{self, Failure};
+use crate::gamedata::{self, Failure, Imported, Progress, Wanted};
 
 /// Event class and number of an opened link, and the parameter with its text.
 const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
@@ -183,9 +184,13 @@ pub fn show_error(message: &str) {
     }
 }
 
-/// Asks for a Quake copy and imports it to `place`. Returns false if the user
-/// gave up.
-pub fn choose_game(place: &Path) -> Result<bool, Failure> {
+/// Asks for Quake or an expansion and imports it to `place`. Returns nothing if
+/// the user gave up.
+pub fn choose_data(
+    wanted: Wanted,
+    place: &Path,
+    progress: &Progress,
+) -> Result<Option<Imported>, Failure> {
     // The dialogs belong to another program, because winit insists on being the
     // first to set up AppKit in this one. AppleScript only has separate dialogs
     // for files and folders.
@@ -202,19 +207,134 @@ pub fn choose_game(place: &Path) -> Result<bool, Failure> {
         const isChosen = panel.runModal == $.NSModalResponseOK;
         return isChosen ? ObjC.unwrap(panel.URL.path) : '';
     }";
-    let mut prompt = "Choose the folder of your Quake copy, which contains the folder id1, \
-                      or a game file with the ending arq.";
+    let (mut prompt, retry) = match wanted {
+        Wanted::Quake => (
+            "Choose the folder of your Quake copy, which contains the folder id1, \
+             or a game file with the ending arq.",
+            "There is no Quake in that folder. Choose the one that contains id1, \
+             or a game file with the ending arq.",
+        ),
+        Wanted::Expansion => (
+            "Choose the folder of Dawn of the Machine, which is called mg3, \
+             or a file with the ending arq.",
+            "There is no expansion that ARQuake knows. Choose the folder mg3 \
+             or a file with the ending arq.",
+        ),
+    };
     loop {
         let answer = run_script("JavaScript", SCRIPT, &[prompt])?;
         let Some(answer) = answer.filter(|path| !path.is_empty()) else {
-            return Ok(false);
+            return Ok(None);
         };
-        if gamedata::import(Path::new(&answer), place)? {
-            return Ok(true);
+        let imported = gamedata::import(wanted, Path::new(&answer), place, progress)?;
+        if imported.is_some() {
+            return Ok(imported);
         }
-        prompt = "There is no Quake in that folder. Choose the one that contains id1, \
-                  or a game file with the ending arq.";
+        prompt = retry;
     }
+}
+
+/// Asks for Quake before there is a window. Copying can take long, so a small
+/// panel shows how far it is.
+pub fn choose_first_game(place: &Path) -> Result<bool, Failure> {
+    const PATIENCE: Duration = Duration::from_millis(700);
+    const STEP: Duration = Duration::from_millis(100);
+    let progress = Arc::new(Progress::default());
+    let (own_place, own_progress) = (place.to_owned(), Arc::clone(&progress));
+    let import = std::thread::spawn(move || choose_data(Wanted::Quake, &own_place, &own_progress));
+    let mut panel = None;
+    let mut copying_since = None;
+    while !import.is_finished() {
+        std::thread::sleep(STEP);
+        let Some(text) = progress.text() else {
+            // Another dialog is open.
+            (panel, copying_since) = (None, None);
+            continue;
+        };
+        let since = *copying_since.get_or_insert_with(Instant::now);
+        if panel.is_none() && since.elapsed() > PATIENCE {
+            panel = Panel::open().ok();
+        }
+        if let Some(panel) = &mut panel {
+            panel.show(progress.share().unwrap_or(0.0), &text);
+        }
+    }
+    let result = import.join().map_err(|_| "copying the game failed")?;
+    Ok(result?.is_some())
+}
+
+/// A window with a bar. It belongs to another program, see [`choose_data`].
+struct Panel(Child);
+
+impl Panel {
+    fn open() -> io::Result<Self> {
+        const SCRIPT: &str = "ObjC.import('AppKit');
+        function run() {
+            const app = $.NSApplication.sharedApplication;
+            app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+            const titled = 1, buffered = 2;
+            const window = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+                $.NSMakeRect(0, 0, 360, 80), titled, buffered, false);
+            window.title = 'ARQuake';
+            const label = $.NSTextField.labelWithString('');
+            label.frame = $.NSMakeRect(20, 44, 320, 20);
+            const bar = $.NSProgressIndicator.alloc.initWithFrame($.NSMakeRect(20, 18, 320, 20));
+            bar.indeterminate = false;
+            bar.maxValue = 1;
+            window.contentView.addSubview(label);
+            window.contentView.addSubview(bar);
+            window.center;
+            window.makeKeyAndOrderFront(null);
+            app.activateIgnoringOtherApps(true);
+            const input = $.NSFileHandle.fileHandleWithStandardInput;
+            while (true) {
+                const data = input.availableData;
+                if (data.length == 0) return;
+                const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
+                const lines = ObjC.unwrap(text).trim().split('\\n');
+                const [share, ...words] = lines[lines.length - 1].split(' ');
+                bar.doubleValue = Number(share);
+                label.stringValue = words.join(' ');
+                while (true) {
+                    const event = app.nextEventMatchingMaskUntilDateInModeDequeue(
+                        $.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(0.01),
+                        $.NSDefaultRunLoopMode, true);
+                    if (event.isNil()) break;
+                    app.sendEvent(event);
+                }
+            }
+        }";
+        let child = Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", SCRIPT])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(Self(child))
+    }
+
+    fn show(&mut self, share: f32, text: &str) {
+        if let Some(input) = &mut self.0.stdin {
+            // Copying goes on even if nobody can see it.
+            let _ = writeln!(input, "{share} {text}");
+        }
+    }
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        // The script ends with its input.
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+/// Asks the system to fetch a file from iCloud. Returns before it is there.
+pub fn download(path: &Path) -> Result<(), String> {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    NSFileManager::defaultManager()
+        .startDownloadingUbiquitousItemAtURL_error(&url)
+        .map_err(|e| e.localizedDescription().to_string())
 }
 
 /// Runs a script for macOS. Returns `None` if the user cancelled it.

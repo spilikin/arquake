@@ -5,6 +5,8 @@ use protocol::Mode;
 use render::Camera;
 use server::Settings as Rules;
 
+use crate::campaign::{Expansion, MAIN};
+
 /// The whole game in one file, see [`crate::pack`].
 pub const GAME_FILE: &str = "quake.arq";
 
@@ -14,6 +16,8 @@ usage: arquake [options]
 Without --map, --host or --join, the game starts with its menu.
 
   --map NAME           play this map alone
+  --game NAME          play an expansion of the rerelease: mg3. It lies beside
+                       id1, or as mg3.arq beside quake.arq
   --skill N            0 easy, 1 normal, 2 hard, 3 nightmare (default: 1)
 
   --join ADDRESS       join a game, by invitation or by address in the local
@@ -36,7 +40,7 @@ Without --map, --host or --join, the game starts with its menu.
                        settings)
   --original           use the original maps even if the rerelease is present
   --pack FILE          write everything that the game needs into one small file
-                       and quit
+                       and quit; with --game, only the expansion
   --classic-light      no shadows and highlights beyond those of the original
   --fullscreen         start in fullscreen
   --silent             no sound
@@ -53,6 +57,7 @@ pub struct Options {
     basedir: Option<PathBuf>,
     original: bool,
     map: Option<String>,
+    pub expansion: Option<&'static Expansion>,
     skill: u8,
     mode: Option<Mode>,
     max_players: usize,
@@ -83,6 +88,7 @@ impl Options {
             basedir: None,
             original: false,
             map: None,
+            expansion: None,
             skill: 1,
             mode: None,
             max_players: 8,
@@ -111,6 +117,11 @@ impl Options {
             match arg.as_str() {
                 "--basedir" => options.basedir = Some(value()?.into()),
                 "--map" => options.map = Some(value()?),
+                "--game" => {
+                    let id = value()?;
+                    let expansion = Expansion::find(&id);
+                    options.expansion = Some(expansion.ok_or(format!("unknown expansion {id}"))?);
+                }
                 "--skill" => options.skill = number(&arg, &value()?, 0, 3)?,
                 "--join" => options.join = Some(value()?),
                 "--local" => options.local = true,
@@ -184,12 +195,21 @@ impl Options {
         }
     }
 
+    pub fn campaign(&self) -> &'static str {
+        self.expansion.map_or(MAIN, |expansion| expansion.id)
+    }
+
     /// The map to start with, unless the menu should come first.
     pub fn map(&self) -> Option<String> {
-        let is_needed = self.host || self.dedicated || self.benchmark || self.mode.is_some();
-        let default = match self.mode {
-            Some(Mode::Deathmatch) => "e1m7",
-            _ if self.benchmark => "e1m1",
+        let is_needed = self.host
+            || self.dedicated
+            || self.benchmark
+            || self.mode.is_some()
+            || self.expansion.is_some();
+        let default = match (self.mode, self.expansion) {
+            (Some(Mode::Deathmatch), None) => "e1m7",
+            (Some(Mode::Deathmatch), Some(expansion)) => expansion.deathmatch_maps[0],
+            (_, None) if self.benchmark => "e1m1",
             _ => "start",
         };
         let default = is_needed.then(|| default.into());

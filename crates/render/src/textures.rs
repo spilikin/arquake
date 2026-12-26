@@ -1,6 +1,7 @@
 use formats::Palette;
 use formats::bsp::Texture;
 
+use crate::SkyBox;
 use crate::gpu::{Gpu, extent};
 
 /// An RGBA image. For walls, alpha marks texels that ignore lighting.
@@ -55,6 +56,47 @@ impl Image {
         Self {
             size,
             pixels: pixels.collect(),
+        }
+    }
+
+    /// A wall texture with holes, which have palette index 255.
+    pub fn fence(texture: &Texture, palette: &Palette) -> Self {
+        let mut image = Self::sprite([texture.width, texture.height], &texture.pixels, palette);
+        // Holes take the color of the rest, or it would get a rim where both
+        // are mixed.
+        let solid: Vec<_> = image.pixels.iter().filter(|p| p[3] != 0).collect();
+        let average = |c: usize| {
+            let sum: usize = solid.iter().map(|p| usize::from(p[c])).sum();
+            (sum / solid.len().max(1)) as u8
+        };
+        let color = [average(0), average(1), average(2), 0];
+        image
+            .pixels
+            .iter_mut()
+            .filter(|p| p[3] == 0)
+            .for_each(|p| *p = color);
+        image
+    }
+
+    /// Two rows of three pictures. Each has a border of its own edge, so that
+    /// neighbors do not mix.
+    pub fn sky_box(sides: &SkyBox) -> Self {
+        let [width, height] = sides[0].size;
+        let cell = [width + 2, height + 2];
+        let size = [3 * cell[0], 2 * cell[1]];
+        let pixel = |x: u32, y: u32| {
+            let side = &sides[(y / cell[1] * 3 + x / cell[0]) as usize];
+            let x = (x % cell[0]).clamp(1, width) - 1;
+            let y = (y % cell[1]).clamp(1, height) - 1;
+            side.pixels[(y * width + x) as usize]
+        };
+        let rows = 0..size[1];
+        Self {
+            size,
+            pixels: rows
+                .flat_map(|y| (0..size[0]).map(move |x| (x, y)))
+                .map(|(x, y)| pixel(x, y))
+                .collect(),
         }
     }
 

@@ -8,9 +8,10 @@ use protocol::{Mode, PlayerInfo};
 use winit::keyboard::KeyCode;
 
 use crate::audio::OwnSound;
+use crate::campaign::{Campaigns, Expansion, MAIN, describe_size, title};
 use crate::client::wrap;
+use crate::gamedata::Wanted;
 use crate::hud::cloth_color;
-use crate::library::Library;
 use crate::pictures::{CHAR, Canvas, Font};
 use crate::settings::{ACTIONS, Button, Settings};
 use crate::update::{State, Version};
@@ -41,14 +42,16 @@ const FREE_COOP_MAPS: [&str; 2] = ["start", "e1m1"];
 const PLAYER_LIMITS: [usize; 4] = [2, 4, 8, 16];
 const FRAG_LIMITS: [u32; 5] = [0, 10, 20, 50, 100];
 /// Place of the updates among the options.
-const UPDATES_ROW: usize = 11;
+const UPDATES_ROW: usize = 12;
+const DATA_ROW: usize = 13;
 const TIME_LIMITS: [u32; 5] = [0, 5, 10, 20, 30];
 
 /// What the menu wants from the rest of the program.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     Close,
-    NewGame,
+    /// With this campaign.
+    NewGame(&'static str),
     Load(usize),
     Save(usize),
     Join(String),
@@ -60,9 +63,10 @@ pub enum Request {
     /// The settings were changed.
     Apply,
     ResetSettings,
-    /// Take another copy of Quake.
-    ChooseData,
+    /// Take another copy of Quake or add an expansion.
+    ChooseData(Wanted),
     RemoveData,
+    RemoveExpansion(&'static Expansion),
     CheckUpdates,
     InstallUpdate,
     /// Start the version that was installed.
@@ -72,6 +76,7 @@ pub enum Request {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostChoice {
+    pub campaign: &'static str,
     pub mode: Mode,
     pub map: String,
     pub max_players: usize,
@@ -89,12 +94,18 @@ pub struct Hosting {
     pub guests: Vec<(usize, String)>,
 }
 
+/// A saved game, for people.
+pub struct Slot {
+    pub text: String,
+    /// Name of its campaign.
+    pub campaign: String,
+}
+
 /// What the menu needs to know.
 pub struct Context<'a> {
-    pub library: &'a Library,
+    pub campaigns: &'a Campaigns,
     pub settings: &'a mut Settings,
-    /// Descriptions of the saved games.
-    pub slots: &'a [Option<String>],
+    pub slots: &'a [Option<Slot>],
     pub can_save: bool,
     pub hosting: Option<Hosting>,
     /// Nothing if this program cannot update itself.
@@ -105,6 +116,7 @@ pub struct Context<'a> {
 enum Page {
     Main,
     Single,
+    Campaign,
     Load,
     Save,
     Multi,
@@ -116,6 +128,7 @@ enum Page {
     Keys,
     Data,
     RemoveData,
+    RemoveExpansion(&'static Expansion),
     ResetSettings,
     Updates,
     Restart,
@@ -128,8 +141,8 @@ pub struct Menu {
     /// The selected row of each page that was left, to return to it.
     path: Vec<(Page, usize)>,
     row: usize,
-    /// Number of the selected value per row when hosting.
-    host: [usize; 5],
+    /// Number of the selected value for the first rows of [`HOST_ROWS`].
+    host: [usize; 6],
     help_page: usize,
     address: String,
     player: PlayerInfo,
@@ -145,7 +158,7 @@ impl Menu {
             page: Page::Main,
             path: Vec::new(),
             row: 0,
-            host: [0, 0, 1, 0, 0],
+            host: [0, 0, 0, 1, 0, 0],
             help_page: 0,
             address: settings.address.clone(),
             player: settings.player.clone(),
@@ -195,14 +208,24 @@ impl Menu {
     fn rows(&self, ctx: &Context) -> usize {
         match self.page {
             Page::Main => 5,
-            Page::Single | Page::Multi | Page::Data | Page::Updates => 3,
+            Page::Single | Page::Multi | Page::Updates => 3,
+            Page::Campaign => campaigns(ctx).len(),
+            Page::Data => data_lines(ctx)
+                .iter()
+                .filter(|line| line.1.is_some())
+                .count(),
             Page::Load | Page::Save => NUM_SLOTS,
             Page::Join => 1 + ctx.settings.recent.len(),
-            Page::Quit | Page::Help | Page::RemoveData | Page::ResetSettings | Page::Restart => 1,
-            Page::Host => 7,
+            Page::Quit
+            | Page::Help
+            | Page::RemoveData
+            | Page::RemoveExpansion(_)
+            | Page::ResetSettings
+            | Page::Restart => 1,
+            Page::Host => host_rows(ctx).len(),
             Page::Hosting => hosting_rows(ctx).len(),
             Page::Setup => 4,
-            Page::Options => 13,
+            Page::Options => DATA_ROW + 1,
             Page::Keys => ACTIONS.len(),
         }
     }
@@ -249,13 +272,14 @@ impl Menu {
             }
             return None;
         }
-        let is_question = [
-            Page::Quit,
-            Page::RemoveData,
-            Page::ResetSettings,
-            Page::Restart,
-        ]
-        .contains(&self.page);
+        let is_question = matches!(
+            self.page,
+            Page::Quit
+                | Page::RemoveData
+                | Page::RemoveExpansion(_)
+                | Page::ResetSettings
+                | Page::Restart
+        );
         if is_question && button == Button::Key(KeyCode::KeyY) {
             return self.select(ctx);
         }
@@ -336,11 +360,11 @@ impl Menu {
                 self.open(Page::Updates);
                 return None;
             }
-            Page::Options if self.row == 12 => {
+            Page::Options if self.row == DATA_ROW => {
                 self.open(Page::Data);
                 return None;
             }
-            Page::Data if self.row > 0 => &[Page::Data, Page::RemoveData, Page::ResetSettings][..],
+            Page::Single if campaigns(ctx).len() > 1 => &[Page::Campaign][..],
             _ => &[],
         };
         if let Some(&page) = pages.get(self.row) {
@@ -352,7 +376,8 @@ impl Menu {
             return None;
         }
         let request = match self.page {
-            Page::Single => Request::NewGame,
+            Page::Single => Request::NewGame(MAIN),
+            Page::Campaign => Request::NewGame(campaigns(ctx).swap_remove(self.row)),
             Page::Load => {
                 ctx.slots.get(self.row)?.as_ref()?;
                 Request::Load(self.row)
@@ -363,7 +388,9 @@ impl Menu {
             }
             Page::Join if self.address.trim().is_empty() => return None,
             Page::Join => Request::Join(self.address.trim().into()),
-            Page::Host if self.row == 6 => Request::Host(self.host_choice(ctx)),
+            Page::Host if host_rows(ctx)[self.row] == HostRow::Begin => {
+                Request::Host(self.host_choice(ctx))
+            }
             Page::Hosting => match hosting_rows(ctx).swap_remove(self.row).2 {
                 Some(request) => request,
                 None => {
@@ -372,8 +399,21 @@ impl Menu {
                 }
             },
             Page::Quit => Request::Quit,
-            Page::Data => Request::ChooseData,
+            Page::Data => {
+                let mut items = data_lines(ctx).into_iter().filter_map(|line| line.1);
+                match items.nth(self.row)? {
+                    DataItem::Choose(wanted) => Request::ChooseData(wanted),
+                    DataItem::Open(page) => {
+                        self.open(page);
+                        return None;
+                    }
+                }
+            }
             Page::RemoveData => Request::RemoveData,
+            Page::RemoveExpansion(expansion) => {
+                self.back(ctx);
+                Request::RemoveExpansion(expansion)
+            }
             Page::Updates if self.row == 0 => match ctx.update? {
                 State::Checking | State::Installing(_) => return None,
                 State::Available(_) => Request::InstallUpdate,
@@ -402,8 +442,21 @@ impl Menu {
         Some(request)
     }
 
-    fn maps(&self, library: &Library) -> &'static [&'static str] {
-        match (self.host[0] == 1, library.is_registered) {
+    fn campaign(&self, ctx: &Context) -> &'static str {
+        let all = campaigns(ctx);
+        // An expansion may have been removed since.
+        all[self.host[HostRow::Campaign as usize].min(all.len() - 1)]
+    }
+
+    fn maps(&self, ctx: &Context) -> &'static [&'static str] {
+        let is_deathmatch = self.host[HostRow::Mode as usize] == 1;
+        if let Some(expansion) = Expansion::find(self.campaign(ctx)) {
+            return match is_deathmatch {
+                true => expansion.deathmatch_maps,
+                false => expansion.coop_maps,
+            };
+        }
+        match (is_deathmatch, ctx.campaigns.main.is_registered) {
             (true, true) => &DEATHMATCH_MAPS,
             (true, false) => &FREE_DEATHMATCH_MAPS,
             (false, true) => &COOP_MAPS,
@@ -412,10 +465,12 @@ impl Menu {
     }
 
     fn host_choice(&self, ctx: &Context) -> HostChoice {
-        let [mode, map, players, frags, time] = self.host;
+        let [_, mode, map, players, frags, time] = self.host;
+        let maps = self.maps(ctx);
         HostChoice {
+            campaign: self.campaign(ctx),
             mode: [Mode::Coop, Mode::Deathmatch][mode],
-            map: self.maps(ctx.library)[map].into(),
+            map: maps[map.min(maps.len() - 1)].into(),
             max_players: PLAYER_LIMITS[players],
             frag_limit: FRAG_LIMITS[frags],
             time_limit: TIME_LIMITS[time],
@@ -432,20 +487,27 @@ impl Menu {
         };
         let row = self.row;
         match self.page {
-            Page::Host if row < self.host.len() => {
+            Page::Host => {
                 let lens = [
+                    campaigns(ctx).len(),
                     2,
-                    self.maps(ctx.library).len(),
+                    self.maps(ctx).len(),
                     PLAYER_LIMITS.len(),
                     FRAG_LIMITS.len(),
                     TIME_LIMITS.len(),
                 ];
-                self.host[row] = turn(self.host[row], lens[row]) as usize;
-                if row == 0 {
-                    self.host[1] = 0;
+                match host_rows(ctx)[row] {
+                    HostRow::Begin => return,
+                    HostRow::Reach => ctx.settings.internet = !ctx.settings.internet,
+                    value => {
+                        let row = value as usize;
+                        self.host[row] = turn(self.host[row], lens[row]) as usize;
+                        if [HostRow::Campaign, HostRow::Mode].contains(&value) {
+                            self.host[HostRow::Map as usize] = 0;
+                        }
+                    }
                 }
             }
-            Page::Host if row == 5 => ctx.settings.internet = !ctx.settings.internet,
             Page::Setup if row == 1 || row == 2 => {
                 let color = if row == 1 {
                     &mut self.player.shirt
@@ -466,7 +528,8 @@ impl Menu {
                     7 => slide(&mut s.fov, 5.0, 60.0, 130.0),
                     8 => s.modern_light = !s.modern_light,
                     9 => s.show_speed = !s.show_speed,
-                    10 => s.fullscreen = !s.fullscreen,
+                    10 => s.show_crosshair = !s.show_crosshair,
+                    11 => s.fullscreen = !s.fullscreen,
                     _ => return,
                 }
             }
@@ -502,6 +565,13 @@ impl Menu {
                 pen.text(&text, 24.0, 184, Font::White);
             }
             Page::Single => pen.large("ttl_sgl", "sp_menu", self.row),
+            Page::Campaign => {
+                pen.title("ttl_sgl");
+                for (i, campaign) in campaigns(ctx).into_iter().enumerate() {
+                    pen.text(title(campaign), 88.0, 56 + 16 * i as i32, Font::White);
+                }
+                pen.cursor(72.0, 56 + 16 * self.row as i32);
+            }
             Page::Multi => pen.large("p_multi", "mp_menu", self.row),
             Page::Load | Page::Save => {
                 pen.title(if self.page == Page::Load {
@@ -510,13 +580,12 @@ impl Menu {
                     "p_save"
                 });
                 for i in 0..NUM_SLOTS {
-                    let slot = ctx.slots.get(i).and_then(Option::as_deref);
-                    pen.text(
-                        slot.unwrap_or("- empty -"),
-                        56.0,
-                        32 + 8 * i as i32,
-                        Font::Bronze,
-                    );
+                    let slot = ctx.slots.get(i).and_then(Option::as_ref);
+                    let text = slot.map_or("- empty -", |slot| &slot.text);
+                    pen.text(text, 56.0, 32 + 8 * i as i32, Font::Bronze);
+                }
+                if let Some(Some(slot)) = ctx.slots.get(self.row) {
+                    pen.text(&slot.campaign, 56.0, 40 + 8 * NUM_SLOTS as i32, Font::White);
                 }
                 pen.cursor(40.0, 32 + 8 * self.row as i32);
             }
@@ -551,14 +620,20 @@ impl Menu {
             Page::Options => draw_options(&mut pen, ctx.settings, self.row),
             Page::Data => {
                 pen.title("p_option");
-                let line = format!("Playing {}", ctx.library.edition);
-                pen.text(&line, 24.0, 28, Font::White);
-                let rows = [
-                    ("Quake", "choose a folder or file"),
-                    ("", "remove from this app"),
-                    ("Settings", "reset"),
-                ];
-                pen.rows(&rows.map(|(label, value)| (label, value.into())), self.row);
+                let (mut y, mut row) = (32, 0);
+                for (text, item) in data_lines(ctx) {
+                    if item.is_none() {
+                        y += 8;
+                        pen.text(&text, 24.0, y, Font::White);
+                    } else {
+                        pen.text(&text, 48.0, y, Font::Bronze);
+                        if row == self.row {
+                            pen.cursor(32.0, y);
+                        }
+                        row += 1;
+                    }
+                    y += 12;
+                }
             }
             Page::Updates => draw_updates(&mut pen, ctx, self.row),
             Page::Restart => pen.message(
@@ -570,6 +645,11 @@ impl Menu {
                  and so do your original files.\nThe app closes and asks for\n\
                  Quake the next time.\n\nPress Y or Enter to remove it.",
             ),
+            Page::RemoveExpansion(expansion) => pen.message(&format!(
+                "Remove {}\nfrom this app?\n\nSaved games and your original\n\
+                 files stay.\n\nPress Y or Enter to remove it.",
+                expansion.title
+            )),
             Page::ResetSettings => pen.message(
                 "Reset options and controls?\n\nYour name, friends and saved\n\
                  games stay.\n\nPress Y or Enter to reset them.",
@@ -590,13 +670,14 @@ impl Menu {
             Mode::Deathmatch => "deathmatch",
             _ => "cooperative",
         };
-        let rows = [
-            ("Game", mode.into()),
-            ("Map", choice.map),
-            ("Players", choice.max_players.to_string()),
-            ("Frag limit", limit(choice.frag_limit, "frags")),
-            ("Time limit", limit(choice.time_limit, "minutes")),
-            (
+        let row = |row: HostRow| match row {
+            HostRow::Campaign => ("Campaign", title(choice.campaign).into()),
+            HostRow::Mode => ("Game", mode.into()),
+            HostRow::Map => ("Map", choice.map.clone()),
+            HostRow::Players => ("Players", choice.max_players.to_string()),
+            HostRow::Frags => ("Frag limit", limit(choice.frag_limit, "frags")),
+            HostRow::Time => ("Time limit", limit(choice.time_limit, "minutes")),
+            HostRow::Reach => (
                 "Open to",
                 match choice.is_on_internet {
                     true => "friends anywhere",
@@ -604,8 +685,9 @@ impl Menu {
                 }
                 .into(),
             ),
-            ("Begin game", String::new()),
-        ];
+            HostRow::Begin => ("Begin game", String::new()),
+        };
+        let rows: Vec<_> = host_rows(ctx).iter().map(|&r| row(r)).collect();
         pen.title("p_multi");
         pen.rows(&rows, self.row);
     }
@@ -625,7 +707,7 @@ impl Menu {
             .enumerate()
         {
             let y = 56.0 + i as f32 * 16.0;
-            pen.fill([176.0, y, 48.0, 8.0], cloth_color(ctx.library, row));
+            pen.fill([176.0, y, 48.0, 8.0], cloth_color(&ctx.campaigns.main, row));
         }
     }
 
@@ -654,6 +736,86 @@ impl Menu {
             }
         }
     }
+}
+
+/// The rows of a game to host. The first ones choose a value from a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostRow {
+    Campaign,
+    Mode,
+    Map,
+    Players,
+    Frags,
+    Time,
+    Reach,
+    Begin,
+}
+
+const HOST_ROWS: [HostRow; 8] = [
+    HostRow::Campaign,
+    HostRow::Mode,
+    HostRow::Map,
+    HostRow::Players,
+    HostRow::Frags,
+    HostRow::Time,
+    HostRow::Reach,
+    HostRow::Begin,
+];
+
+/// Without expansions, there is no campaign to choose.
+fn host_rows(ctx: &Context) -> &'static [HostRow] {
+    match ctx.campaigns.expansions.is_empty() {
+        true => &HOST_ROWS[1..],
+        false => &HOST_ROWS,
+    }
+}
+
+fn campaigns(ctx: &Context) -> Vec<&'static str> {
+    let expansions = ctx.campaigns.expansions.iter();
+    std::iter::once(MAIN)
+        .chain(expansions.map(|installed| installed.expansion.id))
+        .collect()
+}
+
+enum DataItem {
+    Choose(Wanted),
+    Open(Page),
+}
+
+/// What is installed, each with what can be done about it.
+fn data_lines(ctx: &Context) -> Vec<(String, Option<DataItem>)> {
+    let campaigns = ctx.campaigns;
+    let edition = campaigns.main.edition;
+    let mut lines = vec![
+        (
+            format!("Quake, {edition}: {}", describe_size(campaigns.main_size)),
+            None,
+        ),
+        (
+            "Choose another Quake".into(),
+            Some(DataItem::Choose(Wanted::Quake)),
+        ),
+        (
+            "Remove from this app".into(),
+            Some(DataItem::Open(Page::RemoveData)),
+        ),
+    ];
+    for installed in &campaigns.expansions {
+        let expansion = installed.expansion;
+        let size = describe_size(installed.size);
+        let remove = DataItem::Open(Page::RemoveExpansion(expansion));
+        lines.push((format!("{}: {size}", expansion.title), None));
+        lines.push(("Remove from this app".into(), Some(remove)));
+    }
+    if campaigns.main.is_rerelease {
+        lines.push(("Expansions".into(), None));
+        let add = DataItem::Choose(Wanted::Expansion);
+        lines.push(("Add an expansion".into(), Some(add)));
+    }
+    lines.push(("Settings".into(), None));
+    let reset = DataItem::Open(Page::ResetSettings);
+    lines.push(("Reset options and controls".into(), Some(reset)));
+    lines
 }
 
 /// Labels, values and what happens. Nothing leads to the next game.
@@ -736,6 +898,7 @@ fn draw_options(pen: &mut Pen, s: &Settings, row: usize) {
         ("Field of view", format!("{:.0}", s.fov)),
         ("Modern light", switch(s.modern_light)),
         ("Show speed", switch(s.show_speed)),
+        ("Crosshair", switch(s.show_crosshair)),
         ("Fullscreen", switch(s.fullscreen)),
         ("Updates", String::new()),
         ("Game data, reset", String::new()),

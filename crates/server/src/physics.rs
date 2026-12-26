@@ -353,13 +353,6 @@ impl Server {
             {
                 continue;
             }
-            // Things already stuck in something else stay where they are.
-            self.set_num(pusher, self.fields.solid, solid::NOT as f32);
-            let stuck = self.is_stuck(ent);
-            self.set_num(pusher, self.fields.solid, solid::BSP as f32);
-            if stuck {
-                continue;
-            }
             let rides = self.has_flag(ent, flag::ON_GROUND)
                 && self.link_to(ent, self.fields.groundentity) == pusher;
             if !rides {
@@ -367,10 +360,18 @@ impl Server {
                     self.vec(ent, self.fields.absmin),
                     self.vec(ent, self.fields.absmax),
                 );
-                let apart = (0..3).any(|i| low[i] >= maxs[i] || high[i] <= mins[i]);
-                if apart || !self.is_stuck(ent) {
+                // Large maps have hundreds of entities and movers, so this has
+                // to come before the slow checks.
+                if (0..3).any(|i| low[i] >= maxs[i] || high[i] <= mins[i]) {
                     continue;
                 }
+            }
+            // Things already stuck in something else stay where they are.
+            self.set_num(pusher, self.fields.solid, solid::NOT as f32);
+            let stuck = self.is_stuck(ent);
+            self.set_num(pusher, self.fields.solid, solid::BSP as f32);
+            if stuck || (!rides && !self.is_stuck(ent)) {
+                continue;
             }
 
             let origin = self.vec(ent, self.fields.origin);

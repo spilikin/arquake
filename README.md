@@ -55,6 +55,7 @@ You need Rust. Put the pak files here:
 ```
 gamedata/id1/              original
 gamedata/rerelease/id1/    2021 rerelease, used if present
+gamedata/rerelease/mg3/    its expansion Dawn of the Machine, optional
 ```
 
 Music is played if a `music` directory lies next to the pak files, with
@@ -73,6 +74,7 @@ cargo run --release -- --help
 | WASD, mouse | move, look |
 | Left mouse button | attack |
 | 1 to 8, wheel | choose a weapon |
+| 9 | laser cannon of the expansion |
 | Space | jump, swim up |
 | C | sink in water |
 | Shift | walk |
@@ -89,8 +91,22 @@ cargo run --release -- --help
 Shadows, relief and highlights on models are new. Switch "Modern light" off in
 the options to get the look of the original.
 
+A crosshair can be switched on in the options, too. The original had none.
+
 All keys except F11 and Esc can be changed in the menu. Settings and saved
 games are kept in `~/Library/Application Support/arquake`.
+
+## Expansion
+
+The expansion *Dawn of the Machine* needs the rerelease of Quake. If the folder
+that you choose contains both, the app takes both. Otherwise add it later: open
+"Game data, reset" in the options, then "Add an expansion", and choose its folder
+`mg3` or a packed file. It can be removed there without touching Quake.
+
+"New game" and the page for hosting then ask which campaign to play. Everybody
+who joins needs the expansion, too. On the command line, it is `--game mg3`.
+
+Other expansions do not work yet.
 
 ## One small file
 
@@ -102,6 +118,13 @@ This writes everything that the game needs into one file: about 70 MB instead of
 300 MB for the rerelease with its music. Add `--original` for the original
 edition. Maps, models and pictures stay exactly the same. Music and the sounds of
 the rerelease are compressed with Opus.
+
+The expansion goes into a file of its own, about 135 MB instead of 570 MB. Keep
+the name `mg3.arq` and put it beside `quake.arq`:
+
+```sh
+arquake --game mg3 --pack mg3.arq
+```
 
 The rerelease has more detailed monsters, weapons and items, which show
 automatically. Files that were packed with version 0.4 or older still work, but

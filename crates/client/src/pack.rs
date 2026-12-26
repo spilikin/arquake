@@ -51,8 +51,9 @@ pub fn is_needed(name: &str) -> bool {
         "progs.dat",
         "qwprogs.dat",
     ];
-    const KINDS: [(&str, &[&str]); 5] = [
+    const KINDS: [(&str, &[&str]); 6] = [
         ("gfx/", &["lmp"]),
+        ("gfx/env/", &["tga"]),
         ("maps/", &["bsp", "lit"]),
         ("music/", &["mp3", "ogg", "opus"]),
         (

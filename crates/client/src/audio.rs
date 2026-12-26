@@ -73,9 +73,12 @@ impl Audio {
     }
 
     /// Goes on with the sounds of another game.
-    pub fn set_library(&self, library: Rc<Library>) {
+    pub fn set_library(&self, library: &Rc<Library>) {
+        if Rc::ptr_eq(&self.library.borrow(), library) {
+            return;
+        }
         self.stop_all();
-        self.library.replace(library);
+        self.library.replace(Rc::clone(library));
         self.load(&[], &[]);
     }
 

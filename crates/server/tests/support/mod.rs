@@ -40,10 +40,42 @@ fn data_dir() -> PathBuf {
     )
 }
 
+fn level_names(files: &GameFiles) -> Vec<String> {
+    let mut maps: Vec<String> = files
+        .packed_names()
+        .iter()
+        .filter_map(|name| name.strip_prefix("maps/")?.strip_suffix(".bsp"))
+        // Ammo boxes and the like.
+        .filter(|name| !name.contains("b_"))
+        .map(str::to_owned)
+        .collect();
+    maps.sort();
+    maps.dedup();
+    maps
+}
+
 impl Data {
     /// `game` is `id1` or `rerelease/id1`.
     pub fn open(game: &str) -> Option<Self> {
-        let files = GameFiles::open(data_dir().join(game)).ok()?;
+        Self::of(GameFiles::open(data_dir().join(game)).ok()?)
+    }
+
+    /// Names of the maps that belong to the expansion itself.
+    pub fn own_maps(game: &str) -> Vec<String> {
+        let files = GameFiles::open(data_dir().join("rerelease").join(game)).unwrap();
+        level_names(&files)
+    }
+
+    /// The expansion with the files of the rerelease that it needs.
+    pub fn expansion(game: &str) -> Option<Self> {
+        let [files, base] = [game, "id1"].map(|game| {
+            let dir = data_dir().join("rerelease").join(game);
+            GameFiles::open(dir).ok()
+        });
+        Self::of(files?.based_on(base?))
+    }
+
+    fn of(files: GameFiles) -> Option<Self> {
         let progs = Rc::new(Progs::parse(&files.read("progs.dat").unwrap()).unwrap());
         let texts = files
             .read("localization/loc_english.txt")
@@ -61,20 +93,8 @@ impl Data {
     }
 
     pub fn maps(&self) -> Vec<String> {
-        let mut maps: Vec<String> = self
-            .files
-            .packed_names()
-            .iter()
-            .filter_map(|name| name.strip_prefix("maps/")?.strip_suffix(".bsp"))
-            // Ammo boxes and the like.
-            .filter(|name| !name.starts_with("b_"))
-            .map(str::to_owned)
-            .collect();
-        maps.sort();
-        maps.dedup();
-        maps
+        level_names(&self.files)
     }
-
     fn map(&self, map: &str) -> (Rc<Bsp>, u32) {
         let data = self.files.read(&format!("maps/{map}.bsp")).unwrap();
         (Rc::new(Bsp::parse(&data, None).unwrap()), checksum(&data))

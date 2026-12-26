@@ -28,6 +28,8 @@ pub struct EntityState {
     pub steps: bool,
     /// Other players bump into it.
     pub is_solid: bool,
+    /// From 0 to 255, which cannot be seen at all.
+    pub transparency: u8,
 }
 
 /// Bits of [`EntityState::effects`].
@@ -62,6 +64,7 @@ macro_rules! fields {
         $each!(10, colors);
         $each!(11, steps);
         $each!(12, is_solid);
+        $each!(13, transparency);
     };
 }
 const FIRST_ANGLE: usize = 4;

@@ -23,6 +23,15 @@ impl Server {
             steps: self.movetype(ent) == movetype::STEP,
             is_solid: self.solid(ent) == solid::BSP
                 || (self.is_player(ent) && self.solid(ent) == solid::SLIDE_BOX),
+            transparency: self.transparency(ent),
+        }
+    }
+
+    /// Zero in the program's field stands for solid.
+    fn transparency(&self, ent: Ent) -> u8 {
+        match self.fields.alpha.map(|field| self.num(ent, field)) {
+            Some(alpha) if alpha != 0.0 => 255 - (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+            _ => 0,
         }
     }
 

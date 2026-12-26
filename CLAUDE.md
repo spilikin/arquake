@@ -18,6 +18,7 @@ cargo run --release -- --press ArrowDown,Enter --screenshot out.png   # menus, a
 cargo test --workspace                           # about 15 s, skips tests that need game data
 cargo test --workspace -- --include-ignored      # also the tests on real maps
 cargo test -p pmove steps_up                     # a single test, by name
+cargo run --release -- --game mg3 --map map1     # with the expansion
 cargo run --release -- --map e1m3 --benchmark    # drawing times at 3456x2234
 macos/bundle.sh                                  # target/macos/ARQuake.app; macos/release.sh for the signed archive
 cargo clippy --workspace --all-targets
@@ -28,14 +29,14 @@ cargo fmt
 
 - `crates/pmove`: the movement code used by both server and client prediction. No dependencies and no global state. `player_move` takes the player state, one command, the physics parameters and the nearby solids. It does not split commands over 50 ms. Callers must do it, because the server runs QuakeC between the halves.
 - `crates/pmove-reference`: test only. Compiles the original `pmove.c` from `Quake/` and checks that the port gives bit-identical results on random input and on real maps. Without `Quake/` it builds empty, so run it with the checkout present after any change to `pmove`.
-- `crates/formats`: pak, wad, palette, BSP 29 and BSP2, `.lit` colored light, entity text, both kinds of models. `GameFiles` reads a game directory with paks, or one archive (`archive.rs`, written by `arquake --pack`). All offsets and indices are checked while loading, so users of a loaded `Bsp` can index freely. Its hulls plug directly into `pmove`.
+- `crates/formats`: pak, wad, palette, BSP 29 and BSP2, `.lit` colored light, entity text, both kinds of models. `GameFiles` reads a game directory with paks, or one archive (`archive.rs`, written by `arquake --pack`), and lays an expansion over the main game (`based_on`). All offsets and indices are checked while loading, so users of a loaded `Bsp` can index freely. Its hulls plug directly into `pmove`.
 - `crates/progs`: loads and interprets QuakeC programs. Knows nothing about the game. `Vm::run` returns `Step::Engine(function)` when the program calls the engine; the caller does the work and runs on, so engine functions can call QuakeC again.
 - `crates/protocol`: everything between server and clients. `Link` and `Listener` are the transport, `Channel` adds reliable messages, `Connection` is the client's end, `History` compresses snapshots against the last confirmed one. Types get their format from the `wire_struct!` and `wire_enum!` macros. Raise `VERSION` when a format changes.
 - `crates/internet`: the transport over the internet, with iroh. Everything async stays in its threads. `Invitation` is the link that friends get: the lasting key of the host and a pass that can be renewed. It leads to the page in `docs/`, which GitHub Pages serves from `main` and which opens the `arquake://` link. The tests run a relay and a directory on this computer.
 - `crates/server`: entities, physics, monster movement, the engine functions of QuakeC and the players. `Server` is one level: `queue` hands in a player command, `tick` advances the world. `Host` runs levels for everybody who is connected. `SavedGame` holds the whole state of a level. `tests/maps.rs` runs every map with every available program, `tests/play.rs` plays (doors, lifts, combat, exits), `tests/host.rs` plays through good and bad connections.
 - `crates/sound`: `Mixer` computes what is heard and knows no hardware, `Output` plays it in the thread of the sound system. `Music` decodes MP3 and Ogg Vorbis in a thread of its own.
 - `crates/render`: wgpu renderer. Works in a window or offscreen. Each map is one vertex buffer. The indices of its moving parts are fixed, those of the world are rebuilt when the camera enters another BSP leaf. Everything drawn has an entry in one instance buffer; entry 0 is the world. Status bar, menus and text are `Quad`s from one picture atlas. `Frame::modern_light` adds what the original lacks: soft shadows below models (`shadow.rs`), light per pixel, relief and highlights. Without it, the picture must stay that of the original, so check both, with `--classic-light` for screenshots.
-- `crates/client`: the `arquake` binary. `app.rs` is the window, `client.rs` everything else: it owns menu, settings and the current `Game`. `game.rs` turns snapshots and input into a scene, `predict.rs` moves the player ahead of the server, `entities.rs` smooths the others, `library.rs` loads files. All of it runs without a window, see the tests in `client.rs`.
+- `crates/client`: the `arquake` binary. `app.rs` is the window, `client.rs` everything else: it owns menu, settings and the current `Game`. `game.rs` turns snapshots and input into a scene, `predict.rs` moves the player ahead of the server, `entities.rs` smooths the others, `library.rs` loads the files of one campaign, `campaign.rs` knows which ones are installed. All of it runs without a window, see the tests in `client.rs`.
 
 ## Playing over a connection
 
@@ -55,9 +56,19 @@ The server runs two kinds of `progs.dat`, told apart by the header CRC (`Dialect
 
 The single player program contains movement code of its own: jumping, friction in water, leaving water. The player must still move like in QuakeWorld, so the server hides the jump button from it, sets `frametime` to 0 during `PlayerPreThink` and undoes its water jump. `single_player_quakec_does_not_change_movement` checks this bit for bit.
 
+Programs also write console commands with `localcmd` and `stuffcmd`. `console.rs` runs the few that matter (`changelevel`, `fog`, `bf`, `menu_credits`) and ignores the others.
+
+## Expansions
+
+A campaign is a string: empty for the main game (`MAIN`), otherwise the `id` in `EXPANSIONS` (`campaign.rs`), so far only `mg3`. To support another one, add it there with its maps and a `marker`, a file that only it contains. Expansions need the rerelease and use its files where they have none of their own. They lie in `rerelease/<id>/` or in `<id>.arq` beside the main game, for the app as well as in `gamedata/`.
+
+The campaign is part of `Level` and of saved games. When the server names another one, `Game` changes its library and `Client` loads the pictures and sounds again. Saved games keep the format of version 1 at the beginning, so append new fields at the end and give them defaults.
+
+`mg3` uses what the main game does not: BSP2, sky boxes (`gfx/env/*.tga`), textures with holes (names with `{`), transparent entities (`alpha`), fog that changes, and new weapons. `map.wgsl` must leave maps without these unchanged.
+
 ## Conventions
 
-Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for a Quake folder or game file. `gamedata.rs` copies it to `gamedata` next to the settings, and only that place may ever be replaced or removed. Versions before 0.4 made a link there instead, which still works. The menu can change the copy while the app runs (`Client::change_library`). Opened `arquake://` links arrive there as Apple events.
+Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for a Quake folder or game file. `gamedata.rs` copies it, with the expansions beside it, to `gamedata` next to the settings, and only that place may ever be replaced or removed. Versions before 0.4 made a link there instead, which still works. The menu can change the copy while the app runs (`Client::change_data`). Files that only lie in iCloud are downloaded first (`fetch`). Opened `arquake://` links arrive there as Apple events.
 
 `update.rs` offers releases from GitHub, `install.rs` puts one in the place of the installed app. It accepts only an app that fulfills the code signing requirement of the running one, so builds without a Developer ID cannot update themselves. Each release needs `arquake-VERSION.zip` with `ARQuake.app` inside, and betas a version such as `0.7.0-beta.1` and the pre-release mark. The cask says `auto_updates true`: Homebrew then compares the version inside the app, so the app must stay in its place and keep its name. Do not put betas into the cask.
 

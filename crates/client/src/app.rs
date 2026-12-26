@@ -10,9 +10,11 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
+#[cfg(target_os = "macos")]
+use crate::campaign::Campaigns;
 use crate::client::Client;
 #[cfg(target_os = "macos")]
-use crate::library::Library;
+use crate::gamedata::{Imported, Progress};
 use crate::options::Options;
 use crate::settings::Button;
 use crate::update::Updater;
@@ -24,7 +26,7 @@ const MAX_PAUSE: Duration = Duration::from_millis(40);
 const PIXELS_PER_STEP: f64 = 30.0;
 
 #[cfg(target_os = "macos")]
-type Import = std::sync::mpsc::Receiver<Result<bool, String>>;
+type Import = std::sync::mpsc::Receiver<Result<Option<Imported>, String>>;
 
 pub fn run(mut client: Client, options: &Options) -> Result<(), Box<dyn Error>> {
     client.settings.fullscreen |= options.fullscreen;
@@ -66,7 +68,7 @@ struct Screen {
 struct App<'a> {
     client: Client,
     options: &'a Options,
-    /// Another copy of Quake that is being chosen or copied.
+    /// Quake or an expansion that is being chosen or copied.
     #[cfg(target_os = "macos")]
     import: Option<Import>,
     screen: Option<Screen>,
@@ -178,19 +180,23 @@ impl App<'_> {
         }
     }
 
-    /// Lets people choose another copy of Quake. That happens in a thread, so
+    /// Lets people choose Quake or an expansion. That happens in a thread, so
     /// that a game with others goes on.
     #[cfg(target_os = "macos")]
     fn import_data(&mut self) {
         let Ok(place) = self.client.game_data() else {
             return;
         };
-        if std::mem::take(&mut self.client.wants_data) && self.import.is_none() {
+        if let Some(wanted) = self.client.wants_data.take()
+            && self.import.is_none()
+        {
             let (sender, receiver) = std::sync::mpsc::channel();
             self.import = Some(receiver);
             let place = place.clone();
+            let progress = Arc::new(Progress::default());
+            self.client.progress = Some(Arc::clone(&progress));
             std::thread::spawn(move || {
-                let result = crate::macos::choose_game(&place);
+                let result = crate::macos::choose_data(wanted, &place, &progress);
                 // Nobody listens any more if the app was closed.
                 let _ = sender.send(result.map_err(|e| e.to_string()));
             });
@@ -199,16 +205,20 @@ impl App<'_> {
             return;
         };
         self.import = None;
+        self.client.progress = None;
         let opened = match result {
-            Ok(false) => return,
-            Ok(true) => {
-                let (dir, other_dir) = self.options.game_dirs(&place);
-                Library::open(&dir, Some(&other_dir)).map_err(|e| e.to_string())
+            Ok(None) => return,
+            Ok(Some(imported)) => {
+                let dirs = self.options.game_dirs(&place);
+                let campaigns = Campaigns::open(&dirs, &place);
+                campaigns
+                    .map(|campaigns| (campaigns, imported))
+                    .map_err(|e| e.to_string())
             }
             Err(e) => Err(e),
         };
         match opened {
-            Ok(library) => self.client.change_library(library),
+            Ok((campaigns, imported)) => self.client.change_data(campaigns, imported),
             Err(e) => self.client.show_notice(&e),
         }
     }

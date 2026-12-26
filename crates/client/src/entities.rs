@@ -185,6 +185,7 @@ impl Entities {
             skin: state.skin,
             colors: None,
             in_hand: false,
+            opacity: 1.0 - f32::from(state.transparency) / 255.0,
         };
         let mut shown: Vec<Shown> = self
             .statics

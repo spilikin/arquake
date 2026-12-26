@@ -62,6 +62,9 @@ pub struct Level {
     pub number: u32,
     /// Who runs the game.
     pub host: String,
+    /// Directory of the expansion that the map belongs to. Empty for Quake
+    /// itself.
+    pub campaign: String,
     pub map: String,
     /// Of the map file, because prediction needs the same map on both sides.
     pub checksum: u32,
@@ -84,6 +87,7 @@ pub struct Level {
 wire_struct!(Level {
     number,
     host,
+    campaign,
     map,
     checksum,
     mode,
@@ -206,6 +210,9 @@ pub enum Event {
     /// Milliseconds to a player and back, and whether a server in between
     /// passes on the packets.
     Ping(usize, u32, bool),
+    /// Density and color, reached after some seconds. Takes the place of the
+    /// map's own fog.
+    Fog([f32; 4], f32),
 }
 
 wire_enum!(Event {
@@ -224,6 +231,7 @@ wire_enum!(Event {
     12 => Score(player, frags),
     13 => Chat(text),
     14 => Ping(player, milliseconds, is_relayed),
+    15 => Fog(fog, seconds),
 });
 
 /// Something short that may get lost.
@@ -381,6 +389,9 @@ wire_struct!(PlayerView {
 /// Bits of [`PlayerView::items`].
 pub mod items {
     pub const SHOTGUN: u32 = 1;
+    /// Belongs to an expansion, like the laser cannon. Takes the place of the
+    /// axe.
+    pub const MJOLNIR: u32 = 1 << 7;
     pub const SHELLS: u32 = 1 << 8;
     pub const ARMOR_GREEN: u32 = 1 << 13;
     pub const ARMOR_YELLOW: u32 = 1 << 14;
@@ -391,6 +402,7 @@ pub mod items {
     pub const INVULNERABILITY: u32 = 1 << 20;
     pub const SUIT: u32 = 1 << 21;
     pub const QUAD: u32 = 1 << 22;
+    pub const LASER_CANNON: u32 = 1 << 23;
     /// The first of four, one per episode.
     pub const FIRST_RUNE: u32 = 1 << 28;
 }

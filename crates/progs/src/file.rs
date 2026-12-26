@@ -20,6 +20,8 @@ pub enum Kind {
     Field,
     Function,
     Pointer,
+    /// Elements of arrays, which only other compilers name.
+    Element,
 }
 
 impl Kind {
@@ -33,6 +35,7 @@ impl Kind {
             5 => Self::Field,
             6 => Self::Function,
             7 => Self::Pointer,
+            10 => Self::Element,
             _ => return Err(Error::new("unknown variable type")),
         })
     }

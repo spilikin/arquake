@@ -1,21 +1,24 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use formats::md5::Vertex;
 use formats::mdl::flags;
-use formats::{Bsp, GameFiles, Md5, Mdl, Palette, Sound, Sprite};
+use formats::{Bsp, ColorImage, GameFiles, Md5, Mdl, Palette, Sound, Sprite};
 use protocol::{Level, Mode, checksum};
-use render::Renderer;
+use render::{Renderer, SkyBox};
 use server::{GameError, LevelSource, Progs, Texts};
 
+use crate::campaign::{Expansion, MAIN};
 use crate::pictures::Pictures;
 
 const QUAKEWORLD_PROGRAM: &str = "qwprogs.dat";
 const PROGRAM: &str = "progs.dat";
+/// Only the rerelease has it.
+const TEXTS: &str = "localization/loc_english.txt";
 /// Part of the full game, but not of the free episode.
 const REGISTERED_FILE: &str = "maps/e2m1.bsp";
 
@@ -63,8 +66,12 @@ const BOX_SCALE: f32 = 1.6;
 /// The only detailed model that points up instead of forward.
 const UPRIGHT_MODEL: &str = "progs/grenade.mdl";
 
-/// The installed game: levels, models, pictures and sounds.
+/// Quake or an expansion: levels, models, pictures and sounds.
 pub struct Library {
+    /// See [`Level::campaign`].
+    pub campaign: &'static str,
+    /// The game directory or file of Quake itself.
+    path: PathBuf,
     files: GameFiles,
     /// The other edition of the game, in case a server uses its maps.
     other_files: Option<GameFiles>,
@@ -74,6 +81,7 @@ pub struct Library {
     pub is_registered: bool,
     /// Which Quake this is, for people.
     pub edition: &'static str,
+    pub is_rerelease: bool,
     /// Server and client on the same computer share the map.
     last_map: RefCell<Option<(String, LoadedMap)>>,
     sounds: RefCell<HashMap<String, Option<Arc<Sound>>>>,
@@ -112,8 +120,9 @@ impl Loaded {
 
 /// The part of the map that a model name stands for.
 pub fn map_part(name: &str) -> Option<usize> {
-    if name.starts_with("maps/") && !name.starts_with("maps/b_") {
-        return Some(0);
+    if let Some(map) = name.strip_prefix("maps/") {
+        let is_item = map.starts_with("b_") || map.contains('/');
+        return (!is_item).then_some(0);
     }
     name.strip_prefix('*')?.parse().ok()
 }
@@ -122,9 +131,6 @@ impl Library {
     pub fn open(dir: &Path, other_dir: Option<&Path>) -> Result<Self, Box<dyn Error>> {
         let files =
             GameFiles::open(dir).map_err(|e| format!("no Quake in {}: {e}", dir.display()))?;
-        let texts = files.read("localization/loc_english.txt");
-        let texts = Texts::parse(&String::from_utf8_lossy(&texts.unwrap_or_default()));
-        let palette = Palette::parse(&files.read("gfx/palette.lmp")?)?;
         let edition = if dir.is_file() {
             "a single game file"
         } else if dir.ends_with("rerelease/id1") {
@@ -132,14 +138,43 @@ impl Library {
         } else {
             "the original of 1996"
         };
+        let other_files = other_dir.and_then(|dir| GameFiles::open(dir).ok());
+        Self::with(files, other_files, MAIN, edition, dir)
+    }
+
+    /// An expansion, which also uses the files of Quake.
+    pub fn open_expansion(
+        expansion: &'static Expansion,
+        path: &Path,
+        main: &Self,
+    ) -> Result<Self, Box<dyn Error>> {
+        let files = GameFiles::open(path).map_err(|e| format!("{}: {e}", expansion.title))?;
+        let files = files.based_on(GameFiles::open(&main.path)?);
+        Self::with(files, None, expansion.id, expansion.title, &main.path)
+    }
+
+    fn with(
+        files: GameFiles,
+        other_files: Option<GameFiles>,
+        campaign: &'static str,
+        edition: &'static str,
+        path: &Path,
+    ) -> Result<Self, Box<dyn Error>> {
+        let texts = files.read(TEXTS);
+        let is_rerelease = texts.is_ok();
+        let texts = Texts::parse(&String::from_utf8_lossy(&texts.unwrap_or_default()));
+        let palette = Palette::parse(&files.read("gfx/palette.lmp")?)?;
         Ok(Self {
+            campaign,
+            path: path.into(),
             edition,
+            is_rerelease,
             pictures: Pictures::load(&files, &palette)?,
             texts: Rc::new(texts),
             palette,
             is_registered: files.read(REGISTERED_FILE).is_ok(),
             files,
-            other_files: other_dir.and_then(|dir| GameFiles::open(dir).ok()),
+            other_files,
             last_map: RefCell::default(),
             sounds: RefCell::default(),
         })
@@ -201,9 +236,7 @@ impl Library {
 
     /// Name of a level for people.
     pub fn title(&self, bsp: &Bsp) -> String {
-        let world = bsp.entities.first();
-        let title = world.and_then(|e| e.get("message")).unwrap_or("");
-        self.texts.get(title).replace("\\n", "\n")
+        self.texts.title(bsp)
     }
 
     /// `None` if there is no such sound. That is remembered, so it is only
@@ -343,7 +376,21 @@ impl Library {
         let names = own.chain(level.models.iter().map(String::as_str));
         let loaded: Vec<(&str, Loaded)> = names.map(|n| (n, self.load_model(n))).collect();
         let models: Vec<_> = loaded.iter().map(|(n, m)| (*n, m.model())).collect();
-        renderer.load_map(bsp, &self.palette, &models)
+        renderer.load_map(bsp, &self.palette, &models, self.sky_box(bsp).as_ref())
+    }
+
+    /// The surroundings that the map names, if it does.
+    fn sky_box(&self, bsp: &Bsp) -> Option<SkyBox> {
+        let world = bsp.entities.first()?;
+        let name = world.get("sky").or(world.get("_sky"))?;
+        let mut sides = Vec::new();
+        for side in ["rt", "lf", "bk", "ft", "up", "dn"] {
+            let name = format!("gfx/env/{name}{side}.tga");
+            let read = || ColorImage::parse_tga(&self.files.read(&name)?);
+            sides.push(read().map_err(|e| eprintln!("{name}: {e}")).ok()?);
+        }
+        let is_even = sides.iter().all(|side| side.size == sides[0].size);
+        SkyBox::try_from(sides).ok().filter(|_| is_even)
     }
 
     pub fn show_model(&self, name: &str, renderer: &mut Renderer) -> Result<(), render::Error> {
@@ -370,6 +417,10 @@ impl LevelSource for Source {
 
     fn texts(&self) -> Rc<Texts> {
         Rc::clone(&self.library.texts)
+    }
+
+    fn campaign(&self) -> &str {
+        self.library.campaign
     }
 }
 

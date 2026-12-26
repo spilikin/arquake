@@ -116,6 +116,9 @@ pub enum Action {
     Speed,
 }
 
+/// The number that the expansions use for it.
+const LASER_CANNON: u8 = 225;
+
 /// All actions with their names in the file, their names in the menu and the
 /// usual buttons.
 #[rustfmt::skip]
@@ -140,6 +143,7 @@ pub const ACTIONS: &[(Action, &str, &str, &[Button])] = {
         (Weapon(6), "weapon6", "Grenades", &[Key(Digit6)]),
         (Weapon(7), "weapon7", "Rockets", &[Key(Digit7)]),
         (Weapon(8), "weapon8", "Thunderbolt", &[Key(Digit8)]),
+        (Weapon(LASER_CANNON), "laser_cannon", "Laser cannon", &[Key(Digit9)]),
         (NextWeapon, "next_weapon", "Next weapon", &[WheelUp]),
         (PreviousWeapon, "previous_weapon", "Previous weapon", &[WheelDown]),
         (Scores, "scores", "Show scores", &[Key(Tab)]),
@@ -170,6 +174,7 @@ pub struct Settings {
     /// Shadows and highlights that the original does not have.
     pub modern_light: bool,
     pub show_speed: bool,
+    pub show_crosshair: bool,
     pub fullscreen: bool,
     /// Whether to look for a new version at every start.
     pub check_updates: bool,
@@ -201,6 +206,7 @@ impl Default for Settings {
             fov: 90.0,
             modern_light: true,
             show_speed: false,
+            show_crosshair: false,
             fullscreen: false,
             check_updates: true,
             betas: false,
@@ -281,6 +287,7 @@ impl Settings {
             format!("fov {}", self.fov),
             format!("modern_light {}", self.modern_light),
             format!("show_speed {}", self.show_speed),
+            format!("show_crosshair {}", self.show_crosshair),
             format!("fullscreen {}", self.fullscreen),
             format!("check_updates {}", self.check_updates),
             format!("betas {}", self.betas),
@@ -323,6 +330,7 @@ impl Settings {
                 "fov" => set(&mut settings.fov, value),
                 "modern_light" => set(&mut settings.modern_light, value),
                 "show_speed" => set(&mut settings.show_speed, value),
+                "show_crosshair" => set(&mut settings.show_crosshair, value),
                 "fullscreen" => set(&mut settings.fullscreen, value),
                 "check_updates" => set(&mut settings.check_updates, value),
                 "betas" => set(&mut settings.betas, value),
@@ -468,6 +476,7 @@ mod tests {
             sensitivity: 4.5,
             address: "10.0.0.2:4000".into(),
             always_run: false,
+            show_crosshair: true,
             internet: false,
             relay: "https://relay.example".into(),
             ..Settings::default()

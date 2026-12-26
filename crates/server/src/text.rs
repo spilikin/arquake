@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use formats::Bsp;
+
 /// The texts of the rerelease, which its game code refers to as `$name`.
 #[derive(Default)]
 pub struct Texts(HashMap<String, String>);
@@ -20,6 +22,13 @@ impl Texts {
         text.strip_prefix('$')
             .and_then(|name| self.0.get(name.trim_end()))
             .map_or(text, String::as_str)
+    }
+
+    /// Name of a level for people.
+    pub fn title(&self, bsp: &Bsp) -> String {
+        let world = bsp.entities.first();
+        let title = world.and_then(|e| e.get("message")).unwrap_or("");
+        self.get(title).replace("\\n", "\n")
     }
 
     /// Joins the parts of a message. If the first is a known name, the others

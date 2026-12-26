@@ -12,10 +12,14 @@ use support::{DEATHMATCH, Data, NORMAL, me, run};
 const COMMANDS: u32 = 1500;
 
 fn play(data: &Data, settings: &Settings) {
-    let mut failures = Vec::new();
     let maps = data.maps();
     assert!(maps.len() > 30);
-    for map in &maps {
+    play_maps(data, settings, &maps);
+}
+
+fn play_maps(data: &Data, settings: &Settings, maps: &[String]) {
+    let mut failures = Vec::new();
+    for map in maps {
         let mut server = match data.start(map, settings, None) {
             Ok(server) => server,
             Err(e) => {
@@ -62,6 +66,27 @@ fn rerelease_maps() {
     if let Some(data) = Data::open("rerelease/id1") {
         play(&data, &NORMAL);
     }
+}
+
+#[test]
+#[ignore = "needs the game data in gamedata/ or ARQUAKE_DATA"]
+fn expansion_maps() {
+    if Data::expansion("mg3").is_none() {
+        return;
+    }
+    // They are large, so several run at the same time.
+    const THREADS: usize = 4;
+    let maps = Data::own_maps("mg3");
+    assert_eq!(maps.len(), 20);
+    std::thread::scope(|scope| {
+        for first in 0..THREADS {
+            let maps: Vec<_> = maps.iter().skip(first).step_by(THREADS).cloned().collect();
+            scope.spawn(move || {
+                let data = Data::expansion("mg3").unwrap();
+                play_maps(&data, &NORMAL, &maps);
+            });
+        }
+    });
 }
 
 #[test]

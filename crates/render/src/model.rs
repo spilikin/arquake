@@ -33,9 +33,10 @@ pub(crate) fn pose_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 4] {
         wgpu::vertex_attr_array![1 => Unorm16x4, 2 => Snorm8x4];
     const NEXT_POSE: [wgpu::VertexAttribute; 2] =
         wgpu::vertex_attr_array![3 => Unorm16x4, 4 => Snorm8x4];
-    const INSTANCE: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+    const INSTANCE: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
         5 => Float32x4, 6 => Float32x4, 7 => Float32x4,
-        8 => Float32x3, 9 => Float32, 10 => Float32x3, 11 => Float32
+        8 => Float32x3, 9 => Float32, 10 => Float32x3, 11 => Float32,
+        12 => Float32
     ];
     let buffer = |array_stride, step_mode, attributes| {
         Some(wgpu::VertexBufferLayout {
@@ -58,6 +59,7 @@ pub(crate) fn pipeline(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
     maps: &Pipelines,
+    blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
     let device = &gpu.device;
     let source = concat!(include_str!("common.wgsl"), include_str!("model.wgsl"));
@@ -85,7 +87,11 @@ pub(crate) fn pipeline(
             module: &module,
             entry_point: Some("fragment"),
             compilation_options: Default::default(),
-            targets: &[Some(format.into())],
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
         }),
         multiview_mask: None,
         cache: None,
@@ -334,6 +340,7 @@ impl ModelMesh {
             blend: entity.blend,
             light_direction: if self.glows { [0.0; 3] } else { direction.0 },
             in_hand: f32::from(entity.in_hand),
+            opacity: entity.opacity,
             ..Instance::new(entity.origin, angles).with_local(self.scale, self.origin)
         }
     }

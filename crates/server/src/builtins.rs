@@ -166,11 +166,10 @@ impl Server {
             }
             68 | 77 => self.vm.set_result(self.vm.parameter(0)),
             21 => {
-                // Commands for the player's console. Only this one still means
-                // something.
                 let ent = self.arg_ent(0)?;
-                if self.is_player(ent) && self.arg_text(1).trim() == "bf" {
-                    self.tell(Some(ent), Event::Flash);
+                if self.is_player(ent) {
+                    let text = self.arg_text(1);
+                    self.console.add_for(ent, &text);
                 }
             }
             20 | 75 => {
@@ -223,7 +222,10 @@ impl Server {
             43 => self.return_num(self.arg_num(0).abs()),
             44 => self.aim()?,
             45 => self.return_num(self.cvar(&self.arg_text(0))),
-            46 => self.command(&self.arg_text(0)),
+            46 => {
+                let text = self.arg_text(0);
+                self.console.add(&text);
+            }
             47 => {
                 let next = self.arg_ent(0)? + 1;
                 let found = (next..self.entities.len()).find(|&ent| !self.is_free(ent));
@@ -489,19 +491,7 @@ impl Server {
         Ok(())
     }
 
-    /// Console commands. Only those that change the level mean something here.
-    fn command(&mut self, text: &str) {
-        let mut words = text.split_whitespace();
-        match (words.next(), words.next()) {
-            (Some("restart"), _) => {
-                self.exit.get_or_insert(Exit::Restart);
-            }
-            (Some("map" | "changelevel"), Some(map)) => self.leave_to(map.into()),
-            _ => {}
-        }
-    }
-
-    fn leave_to(&mut self, map: String) {
+    pub(crate) fn leave_to(&mut self, map: String) {
         self.exit.get_or_insert(Exit::Map(map));
     }
 
