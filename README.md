@@ -82,6 +82,9 @@ cargo run --release -- --help
 | F11 | fullscreen |
 | Esc | menu |
 
+Shadows, relief and highlights on models are new. Switch "Modern light" off in
+the options to get the look of the original.
+
 All keys except F11 and Esc can be changed in the menu. Settings and saved
 games are kept in `~/Library/Application Support/arquake`.
 

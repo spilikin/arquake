@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 use crate::gpu::{Gpu, depth_test, multisample};
 use crate::instance::Instance;
 use crate::lightmap::LightAtlas;
+use crate::shadow::ShadowMap;
 use crate::textures::Image;
 use crate::{Camera, Error, Uniforms};
 
@@ -59,13 +60,15 @@ pub(crate) struct Pipelines {
     frame_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     layout: wgpu::PipelineLayout,
+    pub shadows: ShadowMap,
     wall: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     liquid: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat) -> Self {
+        let device = &gpu.device;
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -78,6 +81,11 @@ impl Pipelines {
             multisampled: false,
         };
         let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+        let shadows = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
         let uniforms = wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
@@ -91,6 +99,7 @@ impl Pipelines {
                 entry(1, fragment, image),
                 entry(2, fragment, sampler),
                 entry(3, fragment, sampler),
+                entry(4, fragment, shadows),
             ],
         });
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -161,6 +170,7 @@ impl Pipelines {
             frame_layout,
             texture_layout,
             layout,
+            shadows: ShadowMap::new(gpu),
         }
     }
 
@@ -348,6 +358,10 @@ impl MapMesh {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::Sampler(&wall_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&pipelines.shadows.view),
                 },
             ],
         });

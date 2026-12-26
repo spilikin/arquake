@@ -100,6 +100,7 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         return serve(&library, options, &transport);
     }
     let mut client = Client::new(Rc::clone(&library), audio, storage, transport);
+    client.settings.modern_light &= !options.classic_light;
     if let Some(address) = &options.join {
         client.join(address)?;
     } else if let Some(map) = options.map() {

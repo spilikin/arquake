@@ -13,12 +13,17 @@ struct Frame {
     lights: array<vec4f, 32>,
     light_colors: array<vec4f, 32>,
     light_count: u32,
+    // Zero for the look of the original.
+    modern_light: u32,
+    // Middle, then half of the width.
+    shadow_area: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var light_atlas: texture_2d<f32>;
 @group(0) @binding(2) var light_sampler: sampler;
 @group(0) @binding(3) var wall_sampler: sampler;
+@group(0) @binding(4) var shadow_heights: texture_depth_2d;
 @group(1) @binding(0) var base: texture_2d<f32>;
 @group(1) @binding(1) var clouds: texture_2d<f32>;
 

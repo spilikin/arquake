@@ -70,10 +70,51 @@ fn moving_light_at(position: vec3f) -> vec3f {
     return sum;
 }
 
+/// How much of the light from above models take away, see `shadow.rs`.
+fn shadow_at(position: vec3f) -> f32 {
+    // Models further up leave no shadow.
+    const REACH = 100.0;
+    // Feet reach a bit into the floor.
+    const DEPTH = 6.0;
+    const DARKNESS = 0.7;
+    const BLUR = 2;
+    let area = frame.shadow_area;
+    let from_middle = (position - area.xyz) / area.w;
+    let edge = max(abs(from_middle.x), abs(from_middle.y));
+    if edge > 0.98 || abs(from_middle.z) > 0.9 {
+        return 0.0;
+    }
+    let size = f32(textureDimensions(shadow_heights).x);
+    let at = (from_middle.xy * 0.5 + 0.5) * size - 0.5;
+    let texel = vec2i(round(at));
+    var sum = 0.0;
+    var weights = 0.0;
+    for (var y = -BLUR; y <= BLUR; y++) {
+        for (var x = -BLUR; x <= BLUR; x++) {
+            let d = (vec2f(texel + vec2i(x, y)) - at) / (f32(BLUR) + 0.5);
+            let near = max(1.0 - dot(d, d), 0.0);
+            let weight = near * near;
+            let depth = textureLoad(shadow_heights, texel + vec2i(x, y), 0);
+            let height = (depth * 2.0 - 1.0) * area.w + area.z - position.z;
+            if depth < 1.0 && height > -DEPTH {
+                sum += weight * (1.0 - smoothstep(0.0, REACH, height));
+            }
+            weights += weight;
+        }
+    }
+    return sum / weights * DARKNESS * (1.0 - smoothstep(0.8, 0.98, edge));
+}
+
 @fragment
 fn wall(in: Fragment) -> @location(0) vec4f {
     let color = sharp_sample(in.texel);
-    let lit = color.rgb * mix(min(light_at(in) + moving_light_at(in.position), vec3f(2.0)), vec3f(1.0), color.a);
+    var light = light_at(in);
+    let normal = normalize(cross(dpdy(in.position), dpdx(in.position)));
+    if frame.modern_light != 0u && abs(normal.z) > 0.5 && in.position.z < frame.position.z {
+        light *= 1.0 - shadow_at(in.position);
+    }
+    light = min(light + moving_light_at(in.position), vec3f(2.0));
+    let lit = color.rgb * mix(light, vec3f(1.0), color.a);
     return vec4f(finish(lit, in.position), 1.0);
 }
 

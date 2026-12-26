@@ -269,15 +269,25 @@ impl Output {
 }
 
 fn attachment(gpu: &Gpu, size: [u32; 2], format: wgpu::TextureFormat) -> wgpu::TextureView {
+    attachment_with(gpu, size, format, SAMPLES, wgpu::TextureUsages::empty())
+}
+
+pub(crate) fn attachment_with(
+    gpu: &Gpu,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    samples: u32,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureView {
     gpu.device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("attachment"),
             size: extent(size),
             mip_level_count: 1,
-            sample_count: SAMPLES,
+            sample_count: samples,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         })

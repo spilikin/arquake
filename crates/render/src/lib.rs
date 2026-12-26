@@ -11,6 +11,7 @@ mod model;
 mod normals;
 mod overlay;
 mod particles;
+mod shadow;
 mod sprite;
 mod textures;
 
@@ -27,6 +28,7 @@ use overlay::Overlay;
 pub use overlay::{PictureData, Quad};
 pub use particles::Particle;
 use particles::ParticleLayer;
+use shadow::Area;
 use sprite::SpriteMesh;
 
 pub const NUM_LIGHT_STYLES: usize = 64;
@@ -56,6 +58,8 @@ pub struct Frame {
     pub fov: f32,
     /// 1 is unchanged, less is brighter.
     pub gamma: f32,
+    /// Shadows, relief and highlights that the original does not have.
+    pub modern_light: bool,
 }
 
 /// A light that comes and goes, such as an explosion.
@@ -134,7 +138,9 @@ struct Uniforms {
     lights: [[f32; 4]; MAX_LIGHTS],
     light_colors: [[f32; 4]; MAX_LIGHTS],
     light_count: u32,
-    padding: [u32; 3],
+    modern_light: u32,
+    padding: [u32; 2],
+    shadow_area: Area,
 }
 
 pub struct Renderer {
@@ -168,7 +174,7 @@ impl Renderer {
     }
 
     fn new(gpu: Gpu, target: Target) -> Self {
-        let pipelines = Pipelines::new(&gpu.device, target.format());
+        let pipelines = Pipelines::new(&gpu, target.format());
         Self {
             model_pipeline: model::pipeline(&gpu, target.format(), &pipelines),
             sprite_pipeline: sprite::pipeline(&gpu, target.format(), &pipelines),
@@ -268,6 +274,9 @@ impl Renderer {
             overlay.prepare(&self.gpu.queue, &frame.overlay, self.target.size());
         }
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        if bsp.is_some() && frame.modern_light {
+            self.draw_shadows(&mut encoder, frame);
+        }
         {
             let mut pass = self.target.begin(&mut encoder, &output);
             if let (Some(map), Some(_)) = (&self.map, bsp) {
@@ -292,6 +301,7 @@ impl Renderer {
             let uniforms = uniforms(frame, map, self.target.size());
             map.prepare(queue, bsp, &frame.camera);
             map.set_uniforms(queue, &uniforms);
+            self.pipelines.shadows.prepare(queue, uniforms.shadow_area);
             for model in &self.models {
                 if let Mesh::Bsp(mesh) = model {
                     mesh.set_uniforms(queue, &uniforms);
@@ -320,6 +330,19 @@ impl Renderer {
             }
         }));
         self.instances.write(&self.gpu, &instances);
+    }
+
+    fn draw_shadows(&self, encoder: &mut wgpu::CommandEncoder, frame: &Frame) {
+        let shadows = &self.pipelines.shadows;
+        let mut pass = shadows.begin(encoder, self.instances.slice());
+        for (instance, entity) in (1..).zip(&frame.entities) {
+            if let Mesh::Mdl(mesh) = self.mesh(entity)
+                && mesh.has_shadow()
+                && !entity.in_hand
+            {
+                mesh.draw_shape(&mut pass, entity, instance, frame.time);
+            }
+        }
     }
 
     fn draw_scene(&self, pass: &mut wgpu::RenderPass, map: &MapMesh, frame: &Frame) {
@@ -400,6 +423,8 @@ fn uniforms(frame: &Frame, map: &MapMesh, size: [u32; 2]) -> Uniforms {
         lights,
         light_colors,
         light_count: frame.lights.len().min(MAX_LIGHTS) as u32,
-        padding: [0; 3],
+        modern_light: frame.modern_light.into(),
+        padding: [0; 2],
+        shadow_area: Area::around(frame.camera.position),
     }
 }

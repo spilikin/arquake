@@ -26,21 +26,14 @@ const MIN_WEAPON_LIGHT: f32 = 24.0;
 /// Degrees per second of items that turn around.
 const ROTATION_SPEED: f64 = 100.0;
 
-pub(crate) fn pipeline(
-    gpu: &Gpu,
-    format: wgpu::TextureFormat,
-    maps: &Pipelines,
-) -> wgpu::RenderPipeline {
-    let device = &gpu.device;
-    let source = concat!(include_str!("common.wgsl"), include_str!("model.wgsl"));
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("model"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-    let texels = wgpu::vertex_attr_array![0 => Float32x2];
-    let pose = wgpu::vertex_attr_array![1 => Unorm16x4, 2 => Snorm8x4];
-    let next_pose = wgpu::vertex_attr_array![3 => Unorm16x4, 4 => Snorm8x4];
-    let instance = wgpu::vertex_attr_array![
+/// Texels, a pose, the next pose and the instances.
+pub(crate) fn pose_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 4] {
+    const TEXELS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x2];
+    const POSE: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![1 => Unorm16x4, 2 => Snorm8x4];
+    const NEXT_POSE: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![3 => Unorm16x4, 4 => Snorm8x4];
+    const INSTANCE: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
         5 => Float32x4, 6 => Float32x4, 7 => Float32x4,
         8 => Float32x3, 9 => Float32, 10 => Float32x3, 11 => Float32
     ];
@@ -52,6 +45,26 @@ pub(crate) fn pipeline(
         })
     };
     let per_vertex = wgpu::VertexStepMode::Vertex;
+    let per_instance = wgpu::VertexStepMode::Instance;
+    [
+        buffer(8, per_vertex, &TEXELS),
+        buffer(POSE_VERTEX_SIZE, per_vertex, &POSE),
+        buffer(POSE_VERTEX_SIZE, per_vertex, &NEXT_POSE),
+        buffer(size_of::<Instance>() as u64, per_instance, &INSTANCE),
+    ]
+}
+
+pub(crate) fn pipeline(
+    gpu: &Gpu,
+    format: wgpu::TextureFormat,
+    maps: &Pipelines,
+) -> wgpu::RenderPipeline {
+    let device = &gpu.device;
+    let source = concat!(include_str!("common.wgsl"), include_str!("model.wgsl"));
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("model"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("model"),
         layout: Some(maps.layout()),
@@ -59,16 +72,7 @@ pub(crate) fn pipeline(
             module: &module,
             entry_point: Some("vertex"),
             compilation_options: Default::default(),
-            buffers: &[
-                buffer(8, per_vertex, &texels),
-                buffer(POSE_VERTEX_SIZE, per_vertex, &pose),
-                buffer(POSE_VERTEX_SIZE, per_vertex, &next_pose),
-                buffer(
-                    size_of::<Instance>() as u64,
-                    wgpu::VertexStepMode::Instance,
-                    &instance,
-                ),
-            ],
+            buffers: &pose_layouts(),
         },
         primitive: wgpu::PrimitiveState {
             front_face: wgpu::FrontFace::Cw,
@@ -310,6 +314,10 @@ impl ModelMesh {
             };
             let light = bsp.light_below(p.0, &frame.light_styles);
             let moving = |i: usize| -> f32 {
+                // The shader adds them, with their directions.
+                if frame.modern_light {
+                    return 0.0;
+                }
                 let lights = frame.lights.iter().map(|light| {
                     let distance = (light.position - entity.origin).length();
                     (light.radius - distance).max(0.0) * light.color[i]
@@ -346,6 +354,21 @@ impl ModelMesh {
             &images[(time / SKIN_INTERVAL) as usize % images.len()]
         });
         pass.set_bind_group(1, skin, &[]);
+        self.draw_shape(pass, entity, instance, time);
+    }
+
+    pub fn has_shadow(&self) -> bool {
+        !self.glows
+    }
+
+    /// Without a skin.
+    pub fn draw_shape(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        entity: &Entity,
+        instance: u32,
+        time: f64,
+    ) {
         pass.set_vertex_buffer(0, self.texels.slice(..));
         pass.set_vertex_buffer(1, self.pose(entity.previous_frame, time));
         pass.set_vertex_buffer(2, self.pose(entity.frame, time));

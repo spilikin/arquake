@@ -182,7 +182,7 @@ impl Menu {
             Page::Host => 7,
             Page::Hosting => hosting_rows(ctx).len(),
             Page::Setup => 4,
-            Page::Options => 11,
+            Page::Options => 12,
             Page::Keys => ACTIONS.len(),
         }
     }
@@ -306,7 +306,7 @@ impl Menu {
             Page::Multi => &[Page::Join, Page::Host, Page::Setup][..],
             Page::Single if self.row > 0 => &[Page::Single, Page::Load, Page::Save][..],
             Page::Options if self.row == 0 => &[Page::Keys][..],
-            Page::Options if self.row == 10 => {
+            Page::Options if self.row == 11 => {
                 self.open(Page::Data);
                 return None;
             }
@@ -424,8 +424,9 @@ impl Menu {
                     5 => slide(&mut s.music, 0.1, 0.0, 1.0),
                     6 => slide(&mut s.brightness, 0.1, 0.0, 1.0),
                     7 => slide(&mut s.fov, 5.0, 60.0, 130.0),
-                    8 => s.show_speed = !s.show_speed,
-                    9 => s.fullscreen = !s.fullscreen,
+                    8 => s.modern_light = !s.modern_light,
+                    9 => s.show_speed = !s.show_speed,
+                    10 => s.fullscreen = !s.fullscreen,
                     _ => return,
                 }
             }
@@ -646,6 +647,7 @@ fn draw_options(pen: &mut Pen, s: &Settings, row: usize) {
         ("Music volume", format!("{:.0}%", s.music * 100.0)),
         ("Brightness", format!("{:.0}%", s.brightness * 100.0)),
         ("Field of view", format!("{:.0}", s.fov)),
+        ("Modern light", switch(s.modern_light)),
         ("Show speed", switch(s.show_speed)),
         ("Fullscreen", switch(s.fullscreen)),
         ("Game data, reset", String::new()),

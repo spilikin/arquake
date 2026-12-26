@@ -37,6 +37,7 @@ Without --map, --host or --join, the game starts with its menu.
   --original           use the original maps even if the rerelease is present
   --pack FILE          write everything that the game needs into one small file
                        and quit
+  --classic-light      no shadows and highlights beyond those of the original
   --fullscreen         start in fullscreen
   --silent             no sound
 
@@ -66,6 +67,7 @@ pub struct Options {
     pub benchmark: bool,
     pub pack: Option<PathBuf>,
     pub fullscreen: bool,
+    pub classic_light: bool,
     pub silent: bool,
     pub screenshot: Option<PathBuf>,
     pub press: Vec<String>,
@@ -95,6 +97,7 @@ impl Options {
             benchmark: false,
             pack: None,
             fullscreen: false,
+            classic_light: false,
             silent: false,
             screenshot: None,
             press: Vec::new(),
@@ -125,6 +128,7 @@ impl Options {
                 "--benchmark" => options.benchmark = true,
                 "--pack" => options.pack = Some(value()?.into()),
                 "--original" => options.original = true,
+                "--classic-light" => options.classic_light = true,
                 "--fullscreen" => options.fullscreen = true,
                 "--silent" => options.silent = true,
                 "--screenshot" => options.screenshot = Some(value()?.into()),

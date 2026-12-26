@@ -167,6 +167,8 @@ pub struct Settings {
     /// From 0 to 1.
     pub brightness: f32,
     pub fov: f32,
+    /// Shadows and highlights that the original does not have.
+    pub modern_light: bool,
     pub show_speed: bool,
     pub fullscreen: bool,
     /// The server that was joined last.
@@ -193,6 +195,7 @@ impl Default for Settings {
             music: 0.5,
             brightness: 0.3,
             fov: 90.0,
+            modern_light: true,
             show_speed: false,
             fullscreen: false,
             address: String::new(),
@@ -268,6 +271,7 @@ impl Settings {
             format!("music {}", self.music),
             format!("brightness {}", self.brightness),
             format!("fov {}", self.fov),
+            format!("modern_light {}", self.modern_light),
             format!("show_speed {}", self.show_speed),
             format!("fullscreen {}", self.fullscreen),
             format!("address {}", self.address),
@@ -307,6 +311,7 @@ impl Settings {
                 "music" => set(&mut settings.music, value),
                 "brightness" => set(&mut settings.brightness, value),
                 "fov" => set(&mut settings.fov, value),
+                "modern_light" => set(&mut settings.modern_light, value),
                 "show_speed" => set(&mut settings.show_speed, value),
                 "fullscreen" => set(&mut settings.fullscreen, value),
                 "address" => settings.address = value.into(),

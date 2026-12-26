@@ -663,6 +663,7 @@ impl Client {
             overlay: Vec::new(),
             fov: self.settings.fov,
             gamma: self.settings.gamma(),
+            modern_light: self.settings.modern_light,
         };
         let scene = self.game.as_mut().and_then(|game| game.scene(frame_time));
         match (scene, &self.game) {
