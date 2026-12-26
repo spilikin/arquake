@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "arquake"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arboard",
  "formats",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "formats"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "lzma-rust2",
  "pmove",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "internet"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "data-encoding",
  "iroh",
@@ -3525,11 +3525,11 @@ dependencies = [
 
 [[package]]
 name = "pmove"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "pmove-reference"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cc",
  "formats",
@@ -3706,11 +3706,11 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "progs"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "protocol"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "pmove",
 ]
@@ -3881,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "render"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bytemuck",
  "formats",
@@ -4305,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "formats",
  "pmove",
@@ -4494,7 +4494,7 @@ dependencies = [
 
 [[package]]
 name = "sound"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "cpal",
  "formats",
