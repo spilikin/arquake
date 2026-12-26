@@ -1,4 +1,6 @@
 use std::error::Error;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -28,36 +30,106 @@ const PIXELS_PER_STEP: f64 = 30.0;
 #[cfg(target_os = "macos")]
 type Import = std::sync::mpsc::Receiver<Result<Option<Imported>, String>>;
 
-pub fn run(mut client: Client, options: &Options) -> Result<(), Box<dyn Error>> {
-    client.settings.fullscreen |= options.fullscreen;
-    client.updater = Updater::for_this_app();
-    if client.settings.check_updates {
-        client.check_updates();
-    }
+pub fn run(client: Client, options: &Options) -> Result<(), Box<dyn Error>> {
+    let mut app = App::new(client, options);
+    event_loop()?.run_app(&mut app)?;
+    app.finish()
+}
+
+fn event_loop() -> Result<EventLoop<()>, Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     #[cfg(target_os = "macos")]
-    crate::macos::receive_links();
-    let mut app = App {
-        client,
+    crate::macos::receive_events();
+    Ok(event_loop)
+}
+
+/// Gets Quake to `place` first. The files that somebody has opened to start the
+/// app arrive only in the event loop, so that has to run already.
+#[cfg(target_os = "macos")]
+pub fn run_without_game(place: PathBuf, options: &Options) -> Result<(), Box<dyn Error>> {
+    let mut first = FirstStart {
+        place,
         options,
-        #[cfg(target_os = "macos")]
-        import: None,
-        screen: None,
-        modifiers: ModifiersState::empty(),
-        is_focused: false,
-        is_captured: false,
-        scrolled: 0.0,
-        last_frame: Instant::now(),
+        since: None,
+        app: None,
         error: None,
     };
-    event_loop.run_app(&mut app)?;
-    app.client.close();
-    #[cfg(target_os = "macos")]
-    if let Some(updater) = app.client.updater.filter(|_| app.client.wants_restart) {
-        crate::install::open_again(updater.app())?;
+    event_loop()?.run_app(&mut first)?;
+    if let Some(e) = first.error {
+        return Err(e);
     }
-    app.error.map_or(Ok(()), Err)
+    first.app.map_or(Ok(()), App::finish)
+}
+
+#[cfg(target_os = "macos")]
+struct FirstStart<'a> {
+    place: PathBuf,
+    options: &'a Options,
+    /// When launching was done.
+    since: Option<Instant>,
+    /// Once there is a game.
+    app: Option<App<'a>>,
+    error: Option<Box<dyn Error>>,
+}
+
+#[cfg(target_os = "macos")]
+impl FirstStart<'_> {
+    /// Returns nothing if the user gave up.
+    fn get_client(&self, opened: Vec<PathBuf>) -> Result<Option<Client>, Box<dyn Error>> {
+        match crate::macos::get_first_game(opened, &self.place) {
+            Ok(true) => crate::open_client(self.options, &self.place).map(Some),
+            Ok(false) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl ApplicationHandler for FirstStart<'_> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        match &mut self.app {
+            Some(app) => app.resumed(event_loop),
+            None => self.since = Some(Instant::now()),
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if let Some(app) = &mut self.app {
+            app.window_event(event_loop, id, event);
+        }
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+        if let Some(app) = &mut self.app {
+            app.device_event(event_loop, id, event);
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        /// Opened files arrive right after launching, if at all.
+        const PATIENCE: Duration = Duration::from_millis(300);
+        if let Some(app) = &mut self.app {
+            return app.about_to_wait(event_loop);
+        }
+        let opened = crate::macos::take_files();
+        let is_late = self.since.is_some_and(|since| since.elapsed() > PATIENCE);
+        if opened.is_empty() && !is_late {
+            std::thread::sleep(Duration::from_millis(5));
+            return;
+        }
+        match self.get_client(opened) {
+            Ok(Some(client)) => {
+                let app = self.app.insert(App::new(client, self.options));
+                app.resumed(event_loop);
+            }
+            Ok(None) => event_loop.exit(),
+            Err(e) => {
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
 }
 
 struct Screen {
@@ -86,7 +158,38 @@ fn fullscreen(on: bool) -> Option<Fullscreen> {
     on.then_some(Fullscreen::Borderless(None))
 }
 
-impl App<'_> {
+impl<'a> App<'a> {
+    fn new(mut client: Client, options: &'a Options) -> Self {
+        client.settings.fullscreen |= options.fullscreen;
+        client.updater = Updater::for_this_app();
+        if client.settings.check_updates {
+            client.check_updates();
+        }
+        Self {
+            client,
+            options,
+            #[cfg(target_os = "macos")]
+            import: None,
+            screen: None,
+            modifiers: ModifiersState::empty(),
+            is_focused: false,
+            is_captured: false,
+            scrolled: 0.0,
+            last_frame: Instant::now(),
+            error: None,
+        }
+    }
+
+    /// To be called when the event loop has ended.
+    fn finish(mut self) -> Result<(), Box<dyn Error>> {
+        self.client.close();
+        #[cfg(target_os = "macos")]
+        if let Some(updater) = self.client.updater.filter(|_| self.client.wants_restart) {
+            crate::install::open_again(updater.app())?;
+        }
+        self.error.map_or(Ok(()), Err)
+    }
+
     fn open(&self, event_loop: &ActiveEventLoop) -> Result<Screen, Box<dyn Error>> {
         let attributes = Window::default_attributes()
             .with_title("ARQuake")
@@ -180,23 +283,31 @@ impl App<'_> {
         }
     }
 
-    /// Lets people choose Quake or an expansion. That happens in a thread, so
+    /// Lets people choose Quake or an expansion, or takes the files that they have
+    /// opened. That happens in a thread, so
     /// that a game with others goes on.
     #[cfg(target_os = "macos")]
     fn import_data(&mut self) {
         let Ok(place) = self.client.game_data() else {
             return;
         };
-        if let Some(wanted) = self.client.wants_data.take()
-            && self.import.is_none()
-        {
+        let wanted = self.client.wants_data.take();
+        // Opened files wait until the import before them is done.
+        let files = match self.import.is_none() && wanted.is_none() {
+            true => crate::macos::take_files(),
+            false => Vec::new(),
+        };
+        if self.import.is_none() && (wanted.is_some() || !files.is_empty()) {
             let (sender, receiver) = std::sync::mpsc::channel();
             self.import = Some(receiver);
             let place = place.clone();
             let progress = Arc::new(Progress::default());
             self.client.progress = Some(Arc::clone(&progress));
             std::thread::spawn(move || {
-                let result = crate::macos::choose_data(wanted, &place, &progress);
+                let result = match wanted {
+                    Some(wanted) => crate::macos::choose_data(wanted, &place, &progress),
+                    None => crate::macos::open_data(&files, &place, &progress),
+                };
                 // Nobody listens any more if the app was closed.
                 let _ = sender.send(result.map_err(|e| e.to_string()));
             });

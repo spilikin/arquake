@@ -72,20 +72,7 @@ fn main() -> ExitCode {
 
 fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     let own_data = Storage::new(Storage::default_dir()).game_data().ok();
-    #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
-    let mut basedir = options.basedir(own_data.clone());
-    #[cfg(target_os = "macos")]
-    if macos::needs_dialogs()
-        && !options.has_basedir()
-        && !options.game_dirs(&basedir).0.exists()
-        && let Some(own_data) = own_data
-    {
-        // Only the app's own folder may be replaced, whatever lies here.
-        if !macos::choose_first_game(&own_data).map_err(|e| e as Box<dyn Error>)? {
-            return Ok(());
-        }
-        basedir = own_data;
-    }
+    let basedir = options.basedir(own_data.clone());
     let dirs = options.game_dirs(&basedir);
     if let Some(target) = &options.pack {
         let dir = match options.expansion {
@@ -96,22 +83,51 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         };
         return pack::pack(&dir, target);
     }
-    let campaigns = Rc::new(Campaigns::open(&dirs, &basedir)?);
+    if options.dedicated {
+        let campaigns = Campaigns::open(&dirs, &basedir)?;
+        let library = campaigns.library(options.campaign())?;
+        let storage = Storage::new(Storage::default_dir());
+        return serve(&library, options, &open_transport(options, &storage)?);
+    }
+    #[cfg(target_os = "macos")]
+    if macos::needs_dialogs()
+        && !options.has_basedir()
+        && !dirs.0.exists()
+        && let Some(own_data) = own_data
+    {
+        // Only the app's own folder may be replaced, whatever lies here.
+        return app::run_without_game(own_data, options);
+    }
+    let client = open_client(options, &basedir)?;
+    if options.benchmark {
+        return benchmark(client);
+    }
+    match &options.screenshot {
+        Some(path) => screenshot(path, client, options),
+        None => app::run(client, options),
+    }
+}
+
+fn open_transport(options: &Options, storage: &Storage) -> Result<Transport, Box<dyn Error>> {
+    let relay = options.relay.clone();
+    let relay = relay.or_else(|| Some(storage.load_settings().relay).filter(|r| !r.is_empty()));
+    let identity = storage.load_identity();
+    Ok(Transport::new(identity, relay.as_deref(), options.port)?)
+}
+
+/// Loads the game in `basedir` and begins what the options say.
+fn open_client(options: &Options, basedir: &Path) -> Result<Client, Box<dyn Error>> {
+    let campaigns = Rc::new(Campaigns::open(&options.game_dirs(basedir), basedir)?);
     let library = campaigns.library(options.campaign())?;
     let is_measured = options.benchmark || options.screenshot.is_some();
-    let audio = Rc::new(if options.silent || options.dedicated || is_measured {
+    let audio = Rc::new(if options.silent || is_measured {
         Audio::silent(Rc::clone(&library))
     } else {
         Audio::open(Rc::clone(&library))
     });
     // Tests of the picture should not depend on personal settings.
     let storage = Storage::new(Storage::default_dir().filter(|_| !is_measured));
-    let relay = options.relay.clone();
-    let relay = relay.or_else(|| Some(storage.load_settings().relay).filter(|r| !r.is_empty()));
-    let transport = Transport::new(storage.load_identity(), relay.as_deref(), options.port)?;
-    if options.dedicated {
-        return serve(&library, options, &transport);
-    }
+    let transport = open_transport(options, &storage)?;
     let mut client = Client::new(campaigns, audio, storage, transport);
     client.settings.modern_light &= !options.classic_light;
     if let Some(address) = &options.join {
@@ -128,13 +144,7 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
             },
         })?;
     }
-    if options.benchmark {
-        return benchmark(client);
-    }
-    match &options.screenshot {
-        Some(path) => screenshot(path, client, options),
-        None => app::run(client, options),
-    }
+    Ok(client)
 }
 
 /// Runs a game for others.

@@ -4,6 +4,21 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>ARQuake game file</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>dev.spilikin.arquake.game-file</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>arquake</string>
 	<key>CFBundleIconFile</key>
@@ -45,5 +60,25 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Needed to play with others on your network.</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>ARQuake game file</string>
+			<key>UTTypeIdentifier</key>
+			<string>dev.spilikin.arquake.game-file</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>arq</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

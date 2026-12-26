@@ -20,6 +20,7 @@ cargo test --workspace -- --include-ignored      # also the tests on real maps
 cargo test -p pmove steps_up                     # a single test, by name
 cargo run --release -- --game mg3 --map map1     # with the expansion
 cargo run --release -- --map e1m3 --benchmark    # drawing times at 3456x2234
+macos/private-image.sh FOLDER IMAGE               # disk image with app and .arq files, never to be published
 macos/bundle.sh                                  # target/macos/ARQuake.app; macos/release.sh for the signed archive
 cargo clippy --workspace --all-targets
 cargo fmt
@@ -68,7 +69,9 @@ The campaign is part of `Level` and of saved games. When the server names anothe
 
 ## Conventions
 
-Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for a Quake folder or game file. `gamedata.rs` copies it, with the expansions beside it, to `gamedata` next to the settings, and only that place may ever be replaced or removed. Versions before 0.4 made a link there instead, which still works. The menu can change the copy while the app runs (`Client::change_data`). Files that only lie in iCloud are downloaded first (`fetch`). Opened `arquake://` links arrive there as Apple events.
+Opened from the Finder, the app has no terminal: `macos.rs` shows errors as dialogs and asks for a Quake folder or game file. `gamedata.rs` copies it, with the expansions beside it, to `gamedata` next to the settings, and only that place may ever be replaced or removed. Versions before 0.4 made a link there instead, which still works. The menu can change the copy while the app runs (`Client::change_data`). Files that only lie in iCloud are downloaded first (`fetch`). Opened `arquake://` links and `.arq` files arrive there as Apple events. The files that start the app come only while the event loop runs, and winit cannot run it twice, so without game data `FirstStart` in `app.rs` imports first and then plays in the same loop. It also finds `quake.arq` beside the app or on a mounted image named ARQuake, see `find_delivered`.
+
+To try the first start, give the app another home: `open -n -a target/macos/ARQuake.app --env HOME=DIR`. If no copy is running, `open` without it uses the real settings.
 
 `update.rs` offers releases from GitHub, `install.rs` puts one in the place of the installed app. It accepts only an app that fulfills the code signing requirement of the running one, so builds without a Developer ID cannot update themselves. Each release needs `arquake-VERSION.zip` with `ARQuake.app` inside, and betas a version such as `0.7.0-beta.1` and the pre-release mark. The cask says `auto_updates true`: Homebrew then compares the version inside the app, so the app must stay in its place and keep its name. Do not put betas into the cask.
 

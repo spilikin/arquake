@@ -73,16 +73,139 @@ pub fn import(
     Ok(imported)
 }
 
+/// Copies game files that somebody has opened, unless they are there already.
+/// Takes along what lies beside them, and asks `may_replace` before another
+/// Quake goes. Returns nothing if everything stays as it is.
+pub fn open(
+    files: &[PathBuf],
+    place: &Path,
+    progress: &Progress,
+    may_replace: impl FnOnce() -> bool,
+) -> Result<Option<Imported>, Failure> {
+    let mut quake = None;
+    let mut expansion = None;
+    for file in files {
+        fetch(file, progress)?;
+        let content = GameFiles::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        if content.contains("gfx.wad") {
+            quake = Some(file.clone());
+        } else if Expansion::of(&content).is_some() {
+            expansion = Some(file.clone());
+        } else {
+            return Err(format!("ARQuake does not know the game in {}.", file.display()).into());
+        }
+    }
+    let has_quake = find(place).is_some();
+    if !has_quake && quake.is_none() {
+        let beside = expansion
+            .as_ref()
+            .map(|file| file.with_file_name(GAME_FILE));
+        quake = beside.filter(|file| is_readable(file));
+    }
+    let Some(quake) = quake else {
+        return match expansion {
+            Some(_) if !has_quake => {
+                Err("This is an expansion. Open the file with Quake first, then this one.".into())
+            }
+            Some(file) if is_there(&file, place) => Ok(None),
+            Some(file) => import(Wanted::Expansion, &file, place, progress),
+            None => Ok(None),
+        };
+    };
+    let folder = quake.parent().unwrap_or(&quake);
+    if is_there(&quake, place) {
+        let mut result = None;
+        for known in &EXPANSIONS {
+            let file = folder.join(known.file());
+            if is_readable(&file) && known.place_in(place).is_none() {
+                result = import(Wanted::Expansion, &file, place, progress)?;
+            }
+        }
+        return Ok(result);
+    }
+    if has_quake && !may_replace() {
+        return Ok(None);
+    }
+    replace_quake(&quake, Some(folder), place, progress)?;
+    progress.total.store(0, Ordering::Relaxed);
+    Ok(Some(Imported::Quake))
+}
+
+/// Looks for a game file that was delivered together with the app: beside it,
+/// or on a disk image that is still open after the app was copied from there.
+#[cfg(target_os = "macos")]
+pub fn find_delivered() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let app = program
+        .ancestors()
+        .find(|dir| dir.extension().is_some_and(|e| e == "app"));
+    // Other drives are left alone. They can be slow, and macOS would ask for
+    // permission to look at them.
+    let images = fs::read_dir("/Volumes").into_iter().flatten().flatten();
+    let images = images.map(|entry| entry.path()).filter(|path| {
+        let name = path.file_name().unwrap_or_default();
+        name.to_string_lossy().starts_with("ARQuake")
+    });
+    let folders = app.and_then(Path::parent).map(PathBuf::from).into_iter();
+    let mut files = folders.chain(images).map(|dir| dir.join(GAME_FILE));
+    files.find(|file| is_readable(file))
+}
+
+/// macOS may refuse access to files that nobody has chosen.
+fn is_readable(file: &Path) -> bool {
+    file.is_file() && File::open(file).is_ok()
+}
+
+/// Whether the app has a copy of this very file.
+fn is_there(file: &Path, place: &Path) -> bool {
+    let files = EXPANSIONS.iter().map(Expansion::file);
+    let mut names = files.chain([GAME_FILE.to_string()]);
+    names.any(|name| is_same(file, &place.join(name)).unwrap_or(false))
+}
+
+fn is_same(a: &Path, b: &Path) -> io::Result<bool> {
+    let [mut a, mut b] = [File::open(a)?, File::open(b)?];
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let mut buffers = [vec![0; 1 << 20], vec![0; 1 << 20]];
+    loop {
+        let len = a.read(&mut buffers[0])?;
+        if len == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut buffers[1][..len])?;
+        if buffers[0][..len] != buffers[1][..len] {
+            return Ok(false);
+        }
+    }
+}
+
 fn import_quake(chosen: &Path, place: &Path, progress: &Progress) -> Result<bool, Failure> {
     let Some(source) = find(chosen) else {
         return Ok(false);
     };
+    let folder = match source.is_file() {
+        true => Some(chosen).filter(|chosen| chosen.is_dir()),
+        false => Some(source.as_path()),
+    };
+    replace_quake(&source, folder, place, progress)?;
+    Ok(true)
+}
+
+/// Copies the game in `source` and the expansions in `folder`.
+fn replace_quake(
+    source: &Path,
+    folder: Option<&Path>,
+    place: &Path,
+    progress: &Progress,
+) -> Result<(), Failure> {
     if let Some(parent) = place.parent() {
         fs::create_dir_all(parent)?;
     }
     let new = place.with_extension("new");
     remove(&new)?;
-    let copied = copy_quake(&source, chosen, &new, progress).and_then(|()| check(&new));
+    let copied = copy_quake(source, folder, &new, progress).and_then(|()| check(&new));
     if let Err(e) = copied {
         remove(&new)?;
         return Err(e);
@@ -98,7 +221,7 @@ fn import_quake(chosen: &Path, place: &Path, progress: &Progress) -> Result<bool
         keep_expansions(&old, place)?;
     }
     remove(&old)?;
-    Ok(true)
+    Ok(())
 }
 
 /// Moves the expansions that the new copy does not bring along.
@@ -242,33 +365,29 @@ impl Job {
     }
 }
 
-/// Copies the game in `source` with the expansions beside it, unless somebody
-/// has chosen a single file.
 fn copy_quake(
     source: &Path,
-    chosen: &Path,
+    folder: Option<&Path>,
     target: &Path,
     progress: &Progress,
 ) -> Result<(), Failure> {
     let mut jobs = Vec::new();
-    let folder = match source.is_file() {
-        true => {
-            jobs.push(Job::new(source.into(), target.join(GAME_FILE))?);
-            chosen
-        }
-        false => {
-            for edition in EDITIONS {
-                let dir = source.join(edition);
-                if dir.is_dir() {
-                    list_files(&dir, "", &target.join(edition), &mut jobs)?;
-                }
+    if source.is_file() {
+        jobs.push(Job::new(source.into(), target.join(GAME_FILE))?);
+    } else {
+        for edition in EDITIONS {
+            let dir = source.join(edition);
+            if dir.is_dir() {
+                list_files(&dir, "", &target.join(edition), &mut jobs)?;
             }
-            source
         }
-    };
-    for expansion in EXPANSIONS.iter().filter(|_| folder.is_dir()) {
-        match expansion.place_in(folder) {
+    }
+    for expansion in &EXPANSIONS {
+        match folder.and_then(|folder| expansion.place_in(folder)) {
             Some(file) if file.is_file() => {
+                if !is_readable(&file) {
+                    continue;
+                }
                 jobs.push(Job::new(file, target.join(expansion.file()))?);
             }
             Some(dir) => {
@@ -582,6 +701,49 @@ mod tests {
         assert!(!place.join("mg3.new").exists());
         assert!(import_from(&dir("files"), &place).unwrap());
         assert!(place.join(GAME_FILE).is_file() && place.join("quake-mg3.arq").is_file());
+    }
+
+    #[test]
+    fn opened_files_bring_along_their_neighbors() {
+        let root = TempDir::new("opened");
+        let packed = |name: &str, content: &[u8]| {
+            formats::write_archive(&[(name.to_string(), content.to_vec())]).unwrap()
+        };
+        let (quake, expansion) = ("dir/quake.arq", "dir/quake-mg3.arq");
+        root.write(quake, &packed("gfx.wad", b"one"));
+        root.write("alone/quake-mg3.arq", &packed("maps/map2b.bsp", b"map"));
+        root.write("alone/other.arq", &packed("gfx.wad", b"two"));
+        root.write("alone/unknown.arq", &packed("notes.txt", b"text"));
+        let place = root.0.join("gamedata");
+        let open = |name: &str, may_replace: bool| {
+            let files = [root.0.join(name)];
+            super::open(&files, &place, &Progress::default(), || may_replace)
+        };
+        let added = Some(Imported::Expansion(&EXPANSIONS[0]));
+
+        assert!(open("alone/quake-mg3.arq", true).is_err());
+        assert!(open("alone/unknown.arq", true).is_err());
+        assert!(!place.exists());
+        assert_eq!(open(quake, false).unwrap(), Some(Imported::Quake));
+        assert_eq!(open(quake, false).unwrap(), None);
+        root.write(expansion, &packed("maps/map2b.bsp", b"map"));
+        assert_eq!(open(quake, false).unwrap(), added);
+        assert_eq!(open(expansion, false).unwrap(), None);
+        remove_expansion(&place, &EXPANSIONS[0]).unwrap();
+        assert_eq!(open("alone/quake-mg3.arq", false).unwrap(), added);
+
+        // Another Quake goes only if that is wanted.
+        assert_eq!(open("alone/other.arq", false).unwrap(), None);
+        assert!(is_there(&root.0.join(quake), &place));
+        assert_eq!(
+            open("alone/other.arq", true).unwrap(),
+            Some(Imported::Quake)
+        );
+        assert!(!is_there(&root.0.join(quake), &place));
+
+        remove(&place).unwrap();
+        assert_eq!(open(expansion, false).unwrap(), Some(Imported::Quake));
+        assert!(place.join("quake-mg3.arq").is_file());
     }
 
     #[test]

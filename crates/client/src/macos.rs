@@ -1,5 +1,5 @@
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,12 +18,19 @@ use objc2_foundation::{
 
 use crate::gamedata::{self, Failure, Imported, Progress, Wanted};
 
-/// Event class and number of an opened link, and the parameter with its text.
+/// Event class and number of an opened link.
 const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
+/// Class and number of the event for opened files.
+const CORE_EVENT: u32 = u32::from_be_bytes(*b"aevt");
+const OPEN_FILES: u32 = u32::from_be_bytes(*b"odoc");
+/// The parameter with the link or the files.
 const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 
 /// A link that was opened and waits for the game.
 static LINK: Mutex<Option<String>> = Mutex::new(None);
+
+/// Files that were opened and wait for the game.
+static FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Whether the item for the settings was chosen.
 static SETTINGS: AtomicBool = AtomicBool::new(false);
@@ -40,8 +47,8 @@ define_class!(
         #[unsafe(method(willFinishLaunching:))]
         fn will_finish_launching(&self, _: &NSNotification) {
             let manager = NSAppleEventManager::sharedAppleEventManager();
-            // SAFETY: the method below has the signature of such a handler, and
-            // `receive_links` keeps the receiver forever.
+            // SAFETY: the methods below have the signature of such a handler, and
+            // `receive_events` keeps the receiver forever.
             unsafe {
                 let () = msg_send![
                     &manager,
@@ -49,6 +56,13 @@ define_class!(
                     andSelector: sel!(handleEvent:withReplyEvent:),
                     forEventClass: GET_URL,
                     andEventID: GET_URL,
+                ];
+                let () = msg_send![
+                    &manager,
+                    setEventHandler: self,
+                    andSelector: sel!(openFiles:withReplyEvent:),
+                    forEventClass: CORE_EVENT,
+                    andEventID: OPEN_FILES,
                 ];
             }
         }
@@ -61,6 +75,29 @@ define_class!(
         #[unsafe(method(showUpdates:))]
         fn show_updates(&self, _: &NSMenuItem) {
             UPDATES.store(true, Ordering::Relaxed);
+        }
+
+        #[unsafe(method(openFiles:withReplyEvent:))]
+        fn open_files(&self, event: &NSAppleEventDescriptor, _: &NSAppleEventDescriptor) {
+            // SAFETY: all methods have these signatures. The items of a list
+            // count from 1.
+            let urls: Vec<Retained<NSURL>> = unsafe {
+                let list: Option<Retained<NSAppleEventDescriptor>> =
+                    msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT];
+                let len: isize = list.as_ref().map_or(0, |list| msg_send![list, numberOfItems]);
+                let items = (1..=len).filter_map(|i| {
+                    let item: Option<Retained<NSAppleEventDescriptor>> =
+                        msg_send![list.as_ref()?, descriptorAtIndex: i];
+                    msg_send![&item?, fileURLValue]
+                });
+                items.collect()
+            };
+            let paths = urls.iter().filter_map(|url| url.path());
+            let paths = paths.map(|path| PathBuf::from(path.to_string()));
+            FILES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(paths);
         }
 
         #[unsafe(method(handleEvent:withReplyEvent:))]
@@ -78,9 +115,9 @@ define_class!(
     }
 );
 
-/// Listens for links of the app. To be called before the event loop runs,
-/// because the link that starts the app arrives while it launches.
-pub fn receive_links() {
+/// Listens for links and files of the app. To be called once and before the
+/// event loop runs, because what starts the app arrives while it launches.
+pub fn receive_events() {
     // SAFETY: NSObject can always be created like this.
     let receiver: Retained<Receiver> = unsafe { msg_send![Receiver::alloc(), init] };
     let center = NSNotificationCenter::defaultCenter();
@@ -98,6 +135,10 @@ pub fn receive_links() {
 
 pub fn take_link() -> Option<String> {
     LINK.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+pub fn take_files() -> Vec<PathBuf> {
+    std::mem::take(&mut FILES.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// Adds the usual items to the menu bar that winit has made.
@@ -234,14 +275,59 @@ pub fn choose_data(
     }
 }
 
-/// Asks for Quake before there is a window. Copying can take long, so a small
-/// panel shows how far it is.
-pub fn choose_first_game(place: &Path) -> Result<bool, Failure> {
+/// Gets Quake before there is a window: from the files that somebody has opened,
+/// from what was delivered with the app, or by asking. Returns false if the user
+/// gave up.
+pub fn get_first_game(opened: Vec<PathBuf>, place: &Path) -> Result<bool, Failure> {
+    let mut files = opened;
+    if files.is_empty() {
+        files.extend(gamedata::find_delivered());
+    }
+    if !files.is_empty() {
+        let place = place.to_owned();
+        let result = show_progress(move |progress| open_data(&files, &place, progress));
+        match result {
+            Ok(Some(_)) => return Ok(true),
+            Ok(None) => {}
+            Err(e) => show_error(&e.to_string()),
+        }
+    }
+    let place = place.to_owned();
+    let result = show_progress(move |progress| choose_data(Wanted::Quake, &place, progress));
+    Ok(result?.is_some())
+}
+
+/// Imports files that somebody has opened, see [`gamedata::open`].
+pub fn open_data(
+    files: &[PathBuf],
+    place: &Path,
+    progress: &Progress,
+) -> Result<Option<Imported>, Failure> {
+    const QUESTION: &str = "function run([text]) {
+        const app = Application.currentApplication();
+        app.includeStandardAdditions = true;
+        app.activate();
+        app.displayDialog(text, {
+            withTitle: 'ARQuake', buttons: ['Cancel', 'Replace'],
+            defaultButton: 'Replace', cancelButton: 'Cancel',
+        });
+    }";
+    gamedata::open(files, place, progress, || {
+        let text = "Replace the Quake in this app with the one that you have opened? \
+                    Your original files, settings and saved games stay.";
+        run_script("JavaScript", QUESTION, &[text]).is_ok_and(|answer| answer.is_some())
+    })
+}
+
+/// Copying can take long, so a small panel shows how far it is.
+fn show_progress(
+    work: impl FnOnce(&Progress) -> Result<Option<Imported>, Failure> + Send + 'static,
+) -> Result<Option<Imported>, Failure> {
     const PATIENCE: Duration = Duration::from_millis(700);
     const STEP: Duration = Duration::from_millis(100);
     let progress = Arc::new(Progress::default());
-    let (own_place, own_progress) = (place.to_owned(), Arc::clone(&progress));
-    let import = std::thread::spawn(move || choose_data(Wanted::Quake, &own_place, &own_progress));
+    let own_progress = Arc::clone(&progress);
+    let import = std::thread::spawn(move || work(&own_progress));
     let mut panel = None;
     let mut copying_since = None;
     while !import.is_finished() {
@@ -259,8 +345,7 @@ pub fn choose_first_game(place: &Path) -> Result<bool, Failure> {
             panel.show(progress.share().unwrap_or(0.0), &text);
         }
     }
-    let result = import.join().map_err(|_| "copying the game failed")?;
-    Ok(result?.is_some())
+    import.join().map_err(|_| "copying the game failed")?
 }
 
 /// A window with a bar. It belongs to another program, see [`choose_data`].

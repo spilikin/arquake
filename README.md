@@ -130,7 +130,8 @@ The rerelease has more detailed monsters, weapons and items, which show
 automatically. Files that were packed with version 0.4 or older still work, but
 lack them. Pack again to get them.
 
-To play it, choose it in the app, or use `--basedir quake.arq`. The file contains copyrighted game data, so keep it to yourself.
+To play it, double-click it or choose it in the app, or use `--basedir quake.arq`.
+An expansion beside it comes along. The file contains copyrighted game data, so keep it to yourself.
 
 ## Play together
 
